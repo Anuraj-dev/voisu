@@ -907,7 +907,7 @@ async fn hyprland_live_revalidation_mismatch_keeps_clipboard() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let action = verified_paste_action();
     let mut stale = action.clone();
-    stale.live_binding_identity = "other-binding".to_owned();
+    stale.shortcut.binding = "CTRL + ALT + P".to_owned();
     let mut delivery = hyprland_delivery(
         Arc::clone(&events),
         action,
@@ -931,6 +931,40 @@ async fn hyprland_live_revalidation_mismatch_keeps_clipboard() {
     assert_eq!(
         events.lock().unwrap().as_slice(),
         ["clipboard:stale binding"]
+    );
+}
+
+/// Hyprland hands every Lua bind a fresh numeric id on each config reload, so
+/// a reload alone must not demote the same paste bind to clipboard-only.
+#[tokio::test]
+async fn hyprland_reload_renumbering_the_lua_bind_still_pastes() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut action = verified_paste_action();
+    action.live_binding_identity = "94".to_owned();
+    let mut reloaded = action.clone();
+    // Hyprland 0.57 also reports the callback's new address after a reload.
+    reloaded.live_binding_identity = "function: 0x55d03ffb1440#100".to_owned();
+    let mut delivery = hyprland_delivery(
+        Arc::clone(&events),
+        action,
+        Box::new(UnusedWindow),
+        Some(reloaded),
+        None,
+    );
+
+    let outcome = delivery
+        .deliver(Transcript("after reload".to_owned()))
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.method, DeliveryMethod::CompositorSubmitted);
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        [
+            "clipboard:after reload",
+            "send_key_state:CTRL + SHIFT:P:down",
+            "send_key_state:CTRL + SHIFT:P:up",
+        ]
     );
 }
 

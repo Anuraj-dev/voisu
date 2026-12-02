@@ -46,6 +46,31 @@ pub struct VerifiedPasteAction {
     pub behavior: PasteBehavior,
 }
 
+impl VerifiedPasteAction {
+    /// Whether `live` is still the same paste bind. A Lua bind's identity is
+    /// the id Hyprland gives its callback (`"94"`, or on 0.57
+    /// `"function: 0x…#94"`), and every config reload renumbers it, so Lua
+    /// identities are not compared. An `exec` identity is the command itself
+    /// and stays part of the check.
+    pub fn is_same_binding(&self, live: &Self) -> bool {
+        let identity_matches = self.live_binding_identity == live.live_binding_identity
+            || (is_lua_binding_identity(&self.live_binding_identity)
+                && is_lua_binding_identity(&live.live_binding_identity));
+        identity_matches
+            && self.shortcut == live.shortcut
+            && self.description == live.description
+            && self.behavior == live.behavior
+    }
+}
+
+fn is_lua_binding_identity(identity: &str) -> bool {
+    let id = identity
+        .strip_prefix("function: 0x")
+        .and_then(|rest| rest.split_once('#'))
+        .map_or(identity, |(_, id)| id);
+    id.parse::<u64>().is_ok()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TriggerKey {
     pub label: &'static str,

@@ -984,7 +984,9 @@ mod tests {
     async fn paste_action_rejects_a_cached_binding_after_live_revalidation_changes() {
         let cached = test_paste_action();
         let live = VerifiedPasteAction {
-            live_binding_identity: "92".to_owned(),
+            shortcut: crate::hyprland_bindings::PasteShortcut {
+                binding: "SUPER + SHIFT + V".to_owned(),
+            },
             ..cached.clone()
         };
         let mut paste = PortalPasteAction::with_test_revalidation(
