@@ -961,6 +961,9 @@ mod tests {
             description: "Universal paste".to_owned(),
             live_binding_identity: "91".to_owned(),
             behavior: PasteBehavior::Simple,
+            kind: crate::hyprland_bindings::PasteBindKind::Lua {
+                command: "hyprctl dispatch sendshortcut SUPER, V,".to_owned(),
+            },
         }
     }
 

@@ -1001,6 +1001,7 @@ mod tests {
                 description: "Universal paste".to_owned(),
                 live_binding_identity: "test-live-binding".to_owned(),
                 behavior: crate::hyprland_bindings::PasteBehavior::Simple,
+                kind: crate::hyprland_bindings::PasteBindKind::Exec,
             })
         }
 
