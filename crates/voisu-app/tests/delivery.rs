@@ -13,7 +13,9 @@ use tempfile::TempDir;
 use tokio::sync::Notify;
 
 use voisu_app::focus::SharedFocusProbe;
-use voisu_app::hyprland_bindings::{PasteBehavior, PasteShortcut, VerifiedPasteAction};
+use voisu_app::hyprland_bindings::{
+    PasteBehavior, PasteBindKind, PasteShortcut, VerifiedPasteAction,
+};
 use voisu_app::system::{
     ClipboardBoundary, DirectDeliverySession, FedoraRemoteDesktopPortal, GuardedDelivery,
     HyprlandActiveWindow, HyprlandKeyEmitter, HyprlandPasteAction, NotificationBoundary,
@@ -228,6 +230,7 @@ fn verified_paste_action() -> VerifiedPasteAction {
         description: "Paste transcript".to_owned(),
         live_binding_identity: "test-live-binding".to_owned(),
         behavior: PasteBehavior::Simple,
+        kind: PasteBindKind::Exec,
     }
 }
 
@@ -245,6 +248,9 @@ fn omarchy_paste_action() -> VerifiedPasteAction {
             terminal: PasteShortcut {
                 binding: "SHIFT + Insert".to_owned(),
             },
+        },
+        kind: PasteBindKind::Lua {
+            command: "<Lua dispatcher>".to_owned(),
         },
     }
 }
@@ -907,7 +913,7 @@ async fn hyprland_live_revalidation_mismatch_keeps_clipboard() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let action = verified_paste_action();
     let mut stale = action.clone();
-    stale.live_binding_identity = "other-binding".to_owned();
+    stale.shortcut.binding = "CTRL + ALT + P".to_owned();
     let mut delivery = hyprland_delivery(
         Arc::clone(&events),
         action,
@@ -932,6 +938,104 @@ async fn hyprland_live_revalidation_mismatch_keeps_clipboard() {
         events.lock().unwrap().as_slice(),
         ["clipboard:stale binding"]
     );
+}
+
+fn lua_paste_action(identity: &str, command: &str) -> VerifiedPasteAction {
+    VerifiedPasteAction {
+        live_binding_identity: identity.to_owned(),
+        kind: PasteBindKind::Lua {
+            command: command.to_owned(),
+        },
+        ..verified_paste_action()
+    }
+}
+
+async fn deliver_after_revalidation(
+    cached: VerifiedPasteAction,
+    live: VerifiedPasteAction,
+) -> (DeliveryOutcome, Vec<String>) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut delivery = hyprland_delivery(
+        Arc::clone(&events),
+        cached,
+        Box::new(UnusedWindow),
+        Some(live),
+        None,
+    );
+    let outcome = delivery
+        .deliver(Transcript("after reload".to_owned()))
+        .await
+        .unwrap();
+    let events = events.lock().unwrap().clone();
+    (outcome, events)
+}
+
+/// Hyprland hands every Lua bind a fresh callback id on each config reload
+/// (and on 0.57 a fresh callback address), so a reload alone must not demote
+/// the same paste bind to clipboard-only.
+#[tokio::test]
+async fn hyprland_reload_renumbering_the_lua_bind_still_pastes() {
+    const COMMAND: &str = "hyprctl dispatch sendshortcut CTRL SHIFT, P,";
+    let reloads = [
+        ("94", "100"),
+        (
+            "function: 0x55d040173220#94",
+            "function: 0x55d03ffb1440#100",
+        ),
+        (
+            "function: 0x55d040173220#100",
+            "function: 0x55d03de1dbd0#100",
+        ),
+    ];
+    for (before, after) in reloads {
+        let (outcome, events) = deliver_after_revalidation(
+            lua_paste_action(before, COMMAND),
+            lua_paste_action(after, COMMAND),
+        )
+        .await;
+
+        assert_eq!(
+            outcome.method,
+            DeliveryMethod::CompositorSubmitted,
+            "{before} -> {after}"
+        );
+        assert_eq!(
+            events,
+            [
+                "clipboard:after reload",
+                "send_key_state:CTRL + SHIFT:P:down",
+                "send_key_state:CTRL + SHIFT:P:up",
+            ],
+            "{before} -> {after}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn hyprland_reload_with_a_changed_lua_command_keeps_clipboard() {
+    let (outcome, events) = deliver_after_revalidation(
+        lua_paste_action("94", "hyprctl dispatch sendshortcut CTRL SHIFT, P,"),
+        lua_paste_action("100", "notify-send hello"),
+    )
+    .await;
+
+    assert_eq!(outcome.method, DeliveryMethod::ClipboardFallback);
+    assert_eq!(events, ["clipboard:after reload"]);
+}
+
+#[tokio::test]
+async fn numeric_exec_commands_are_compared_exactly() {
+    let exec = |command: &str| VerifiedPasteAction {
+        live_binding_identity: command.to_owned(),
+        ..verified_paste_action()
+    };
+
+    let (outcome, events) = deliver_after_revalidation(exec("94"), exec("100")).await;
+    assert_eq!(outcome.method, DeliveryMethod::ClipboardFallback);
+    assert_eq!(events, ["clipboard:after reload"]);
+
+    let (outcome, _) = deliver_after_revalidation(exec("94"), lua_paste_action("94", "94")).await;
+    assert_eq!(outcome.method, DeliveryMethod::ClipboardFallback);
 }
 
 #[tokio::test]

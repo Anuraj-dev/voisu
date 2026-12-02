@@ -291,7 +291,7 @@ impl PasteBoundary for PortalPasteAction {
                     .await
                     .ok()
                     .flatten();
-                if live_action.as_ref() != Some(&requested) {
+                if !live_action.is_some_and(|live| requested.is_same_binding(&live)) {
                     return Err(BoundaryError::new(
                         BoundaryKind::Delivery,
                         "your paste shortcut changed in your Hyprland config",
@@ -587,7 +587,7 @@ impl PasteBoundary for HyprlandPasteAction {
                     .await
                     .ok()
                     .flatten();
-                if live_action.as_ref() != Some(&requested) {
+                if !live_action.is_some_and(|live| requested.is_same_binding(&live)) {
                     return Err(BoundaryError::new(
                         BoundaryKind::Delivery,
                         "your paste shortcut changed in your Hyprland config",

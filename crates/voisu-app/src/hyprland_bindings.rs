@@ -44,6 +44,35 @@ pub struct VerifiedPasteAction {
     pub description: String,
     pub live_binding_identity: String,
     pub behavior: PasteBehavior,
+    pub kind: PasteBindKind,
+}
+
+/// How Hyprland runs the verified paste bind.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PasteBindKind {
+    /// A Lua callback (`__lua`, or `function: 0x…` on Hyprland 0.57). The
+    /// command is the bind's source third argument: a string literal, or
+    /// `<Lua dispatcher>` for the verified Omarchy helper.
+    Lua { command: String },
+    /// An `exec` bind; its identity is the command itself.
+    Exec,
+}
+
+impl VerifiedPasteAction {
+    /// Whether `live` is still the same paste bind. A Lua callback's
+    /// identity is the id Hyprland gives it (`"94"`, or on 0.57
+    /// `"function: 0x…#94"`), and every config reload renumbers it, so for two
+    /// Lua binds the identity is not compared; their source command is. An
+    /// `exec` identity is the command itself and is compared exactly.
+    pub fn is_same_binding(&self, live: &Self) -> bool {
+        let identity_matches = matches!(self.kind, PasteBindKind::Lua { .. })
+            || self.live_binding_identity == live.live_binding_identity;
+        self.kind == live.kind
+            && identity_matches
+            && self.shortcut == live.shortcut
+            && self.description == live.description
+            && self.behavior == live.behavior
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -721,6 +750,9 @@ pub fn discover_paste_action(
                     description: candidate.description.clone(),
                     live_binding_identity,
                     behavior: PasteBehavior::OmarchyUniversal { normal, terminal },
+                    kind: PasteBindKind::Lua {
+                        command: candidate.command.clone(),
+                    },
                 });
             }
 
@@ -739,6 +771,13 @@ pub fn discover_paste_action(
                     description: candidate.description.clone(),
                     live_binding_identity,
                     behavior: PasteBehavior::Simple,
+                    kind: if dispatcher == "exec" {
+                        PasteBindKind::Exec
+                    } else {
+                        PasteBindKind::Lua {
+                            command: candidate.command.clone(),
+                        }
+                    },
                 });
             }
         }
@@ -3927,6 +3966,34 @@ o.bind("SUPER + V", "Universal paste", o.universal_paste)"#,
                 "unexpectedly verified:\n{source}"
             );
         }
+    }
+
+    #[test]
+    fn discovery_records_whether_the_paste_bind_is_exec_or_lua() {
+        const SOURCE: &str =
+            r#"o.bind("CTRL + SHIFT + P", "Paste transcript", "wtype -M ctrl -k v")"#;
+        let live = |dispatcher: &str, arg: &str| {
+            serde_json::json!([{
+                "key": "P",
+                "modmask": 5,
+                "description": "Paste transcript",
+                "dispatcher": dispatcher,
+                "arg": arg
+            }])
+        };
+
+        let exec = discover_paste_action(&[SOURCE], &live("exec", "wtype -M ctrl -k v"))
+            .expect("exec paste bind should be verified");
+        assert_eq!(exec.kind, PasteBindKind::Exec);
+
+        let lua = discover_paste_action(&[SOURCE], &live("function: 0x55d0aa", "7"))
+            .expect("Lua paste bind should be verified");
+        assert_eq!(
+            lua.kind,
+            PasteBindKind::Lua {
+                command: "wtype -M ctrl -k v".to_owned(),
+            }
+        );
     }
 
     #[test]
