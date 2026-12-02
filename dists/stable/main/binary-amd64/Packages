@@ -1,27 +1,5 @@
 Package: voisu
 Architecture: amd64
-Version: 1.2.0-1
-Priority: optional
-Section: utils
-Maintainer: Anuraj Jit Saikia <rajasaikia1644@gmail.com>
-Installed-Size: 91074
-Depends: curl, gnome-shell (<< 51), gnome-shell (>= 50), libc6 (>= 2.39), libc6 (>= 2.43), libcairo2 (>= 1.10.0), libglib2.0-0t64 (>= 2.54.0), libgtk-4-1 (>= 4.0.0), libgtk4-layer-shell0 (>= 1.0.2), libsecret-tools, libvulkan1, libxkbcommon0 (>= 0.5.0), pipewire-bin, wireplumber, wl-clipboard | xclip, xdg-desktop-portal
-Recommends: libei1
-Filename: pool/main/v/voisu/voisu_1.2.0-1_amd64.deb
-Size: 15488644
-MD5sum: d4f8e7c06240fa97ec3b975deb8a4295
-SHA1: 5ba2a58a2de2701694d52a5364ee8bfda6daac92
-SHA256: bde5789860ef9a2b24a0e169cf0f2b6a02dc8d895e6995d8713a76c68fbe753a
-SHA512: fdc72f70b0072f402745b42288171ff77d0632e7fe2f2ed5411305012a6a756ec18aa1f47842c8e6958a39a7578138d01ed2fe9d46d7c7213ebaa616e3e2045c
-Description: Voice dictation for Linux desktops (Cloud or Local)
- Voisu turns a bounded Recording into a validated Transcript and performs
- Delivery into the focused application, with clipboard preservation as the
- fallback. The daemon and CLI stay usable without GTK; the optional Overlay adds
- a separate on-screen status surface that reflects daemon state. The Trigger Key
- and Delivery use desktop portals.
-
-Package: voisu
-Architecture: amd64
 Version: 1.5.0-1
 Priority: optional
 Section: utils
@@ -57,6 +35,28 @@ MD5sum: 0fa48debe2539216b7d287a0c8f6b682
 SHA1: c11cc4618b0b9977f7a9627bf2b2936c4f65985f
 SHA256: 6eff4782e11665f573bfc83a23d71142982284028639e95e5abf7471841808c6
 SHA512: 3d5599ed9fde15b04080a3ee734c963f1d7534127ed67f990e8ce4d9c20dd8ea51bba7968cfaf72e79c54c71699431e479b054229a847eb6c8afc0c01aba2d9b
+Description: Voice dictation for Linux desktops (Cloud or Local)
+ Voisu turns a bounded Recording into a validated Transcript and performs
+ Delivery into the focused application, with clipboard preservation as the
+ fallback. The daemon and CLI stay usable without GTK; the optional Overlay adds
+ a separate on-screen status surface that reflects daemon state. The Trigger Key
+ and Delivery use desktop portals.
+
+Package: voisu
+Architecture: amd64
+Version: 1.5.4-1
+Priority: optional
+Section: utils
+Maintainer: Anuraj Jit Saikia <rajasaikia1644@gmail.com>
+Installed-Size: 91074
+Depends: curl, gnome-shell (<< 51), gnome-shell (>= 50), libc6 (>= 2.39), libc6 (>= 2.43), libcairo2 (>= 1.10.0), libglib2.0-0t64 (>= 2.54.0), libgtk-4-1 (>= 4.0.0), libgtk4-layer-shell0 (>= 1.0.2), libsecret-tools, libvulkan1, libxkbcommon0 (>= 0.5.0), pipewire-bin, wireplumber, wl-clipboard | xclip, xdg-desktop-portal
+Recommends: libei1
+Filename: pool/main/v/voisu/voisu_1.5.4-1_amd64.deb
+Size: 15458272
+MD5sum: 18bce2fbe3d22e8824d19ba6b046b937
+SHA1: cb8c1f530a75f993a937c37bb65d194a3992a9ac
+SHA256: c37a96f9eeabad85f3a2d4a5cf31fb5adbf7693db06e623e355c04cf1b50ad70
+SHA512: c4f89c2d9c62346db883f21c424705e4a62a511e8ffb5363d06b23e5cce2624329d7c942cd3fe8994be26755921f7de4f8e4aa5b5c65c0d37b011e38a75b0c3f
 Description: Voice dictation for Linux desktops (Cloud or Local)
  Voisu turns a bounded Recording into a validated Transcript and performs
  Delivery into the focused application, with clipboard preservation as the
