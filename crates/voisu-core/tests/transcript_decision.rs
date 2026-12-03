@@ -442,6 +442,21 @@ async fn a_name_neither_provider_heard_is_rejected() {
 }
 
 #[tokio::test]
+async fn a_quoted_name_neither_provider_heard_is_rejected() {
+    let decision = reconstruct_pair(
+        "send the parcel to the office tomorrow",
+        "sent a partial two the orifice to morrow",
+        "Send the parcel to \u{201c}Kyoto\u{201d} tomorrow.",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        decision.intent_reconstruction.unwrap().outcome,
+        IntentReconstructionOutcome::Rejected
+    );
+}
+
+#[tokio::test]
 async fn names_a_provider_heard_approximately_are_kept() {
     for (deepgram, groq, rewrite) in [
         (
@@ -456,8 +471,18 @@ async fn names_a_provider_heard_approximately_are_kept() {
         ),
         (
             "open the g i t h u b page for me",
-            "often the kit hub beige for me",
+            "often the jeep cub beige for me",
             "Open the GitHub page for me.",
+        ),
+        (
+            "set it to five gigahertz now please",
+            "said it too five giga hurts now police",
+            "Set it to 5GHz now please.",
+        ),
+        (
+            "move the page to next dot js and source slash foo bar dot ts",
+            "moved a page two next dot chess and sauce slash foo bar dot tea",
+            "Move the page to Next.js and src/FooBar.ts.",
         ),
         (
             "चैटजीपीटी खोलो और build चलाओ",
