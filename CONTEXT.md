@@ -56,7 +56,7 @@ The candidate text produced by reconciling two Source Transcripts.
 _Avoid_: Blend, fusion
 
 **Intent Reconstruction**:
-An experimental candidate that resolves conflicting Source Transcripts by inferring the wording and meaning the user most likely intended, including wording not present in either source.
+An experimental candidate that resolves conflicting Source Transcripts by inferring the wording and meaning the user most likely intended, including wording not present in either source, but never a name neither source resembles.
 _Avoid_: Unrestricted merge, smart correction, AI cleanup
 
 **Structure Cue**:

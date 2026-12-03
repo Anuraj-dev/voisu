@@ -1751,6 +1751,15 @@ impl<M: ReconciliationModel> TranscriptDecisionPipeline<M> {
                 bounded_candidate,
             );
         }
+        if introduces_unheard_name(wording, &sources, &self.dictionary_terms) {
+            return intent_fallback(
+                fallback,
+                eligibility,
+                IntentReconstructionOutcome::Rejected,
+                "Intent Reconstruction added a name no Source Transcript contains".to_owned(),
+                bounded_candidate,
+            );
+        }
         let fallback_letters = fallback
             .as_ref()
             .ok()
@@ -2543,6 +2552,85 @@ fn letter_count(text: &str) -> usize {
         .iter()
         .map(|word| word.chars().count())
         .sum()
+}
+
+/// Whether a rewrite contains a name that neither provider heard, even
+/// approximately. Ordinary new words are allowed because most are grammar
+/// repairs; an invented name changes what the user said. A name is a Dictionary
+/// Term, a mixed-case word ("OpenCode"), or a word capitalized mid-sentence.
+/// All-caps words are exempt: they abbreviate speech ("TTYL"). So is speech in
+/// a non-Latin script, whose names cannot be compared by spelling.
+fn introduces_unheard_name(
+    wording: &str,
+    sources: &[SourceTranscript],
+    dictionary_terms: &[String],
+) -> bool {
+    let non_latin = |character: char| {
+        character.is_alphabetic()
+            && !matches!(confusable_script(character), Some(ConfusableScript::Latin))
+    };
+    if sources.iter().any(|source| source.text.contains(non_latin)) {
+        return false;
+    }
+    let dictionary: HashSet<String> = dictionary_terms
+        .iter()
+        .map(|term| joined_letters(term))
+        .collect();
+    let heard: Vec<Vec<String>> = sources
+        .iter()
+        .map(|source| {
+            source
+                .text
+                .split_whitespace()
+                .map(joined_letters)
+                .filter(|word| !word.is_empty())
+                .collect()
+        })
+        .collect();
+    let mut sentence_start = true;
+    for token in wording.split_whitespace() {
+        let opens_sentence = sentence_start || token.starts_with(['"', '\u{201c}', '(']);
+        sentence_start = !token.ends_with(|last: char| last.is_alphanumeric() || last == ',');
+        let bare = token.trim_matches(|edge: char| !edge.is_alphanumeric());
+        // "Chrome's" names Chrome; "I'm" names nobody.
+        let bare = bare.split(['\'', '\u{2019}']).next().unwrap_or(bare);
+        let name = joined_letters(bare);
+        if name.chars().count() < 2 || !bare.contains(char::is_lowercase) {
+            continue;
+        }
+        let capitalized = bare.starts_with(char::is_uppercase);
+        let mixed_case = bare.chars().skip(1).any(char::is_uppercase);
+        let is_name = mixed_case || (capitalized && !opens_sentence) || dictionary.contains(&name);
+        if is_name && !heard.iter().any(|words| name_was_heard(&name, words)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A name was heard if one or two adjacent words sound like it ("open code"),
+/// or any run of words spells it exactly ("g i t h u b").
+fn name_was_heard(name: &str, words: &[String]) -> bool {
+    (0..words.len()).any(|start| {
+        let mut run = String::new();
+        for (index, word) in words[start..].iter().enumerate() {
+            run.push_str(word);
+            if run == name || (index < 2 && words_sound_alike(name, &run)) {
+                return true;
+            }
+            if index >= 1 && run.len() >= name.len() {
+                break;
+            }
+        }
+        false
+    })
+}
+
+fn joined_letters(text: &str) -> String {
+    text.chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn intent_fallback(
