@@ -1,5 +1,5 @@
 Name:           voisu
-Version:        1.5.4
+Version:        1.5.5
 %{!?voisu_commit:%global voisu_commit unknown}
 # Release is computed by the build scripts and baked in as %%global voisu_release
 # (see packaging/rpm-lib.sh for the unified policy). ONE spec, all channels:
@@ -206,6 +206,9 @@ install -D -m 0644 packaging/icons/voisu.svg %{buildroot}%{_datadir}/icons/hicol
 %{_userunitdir}/voisu-overlay.service
 
 %changelog
+* Thu Dec 03 2026 Voisu maintainers <voisu@example.invalid> - 1.5.5-1
+- fix(windows): keep the microphone working after Windows switches the default mic (#365)
+
 * Wed Dec 02 2026 Voisu maintainers <voisu@example.invalid> - 1.5.4-1
 - fix(linux): keep pasting after a Hyprland config reload (#368)
 - docs: correct stale and inaccurate claims across user docs (#367)
