@@ -2558,8 +2558,9 @@ fn letter_count(text: &str) -> usize {
 /// approximately. Ordinary new words are allowed because most are grammar
 /// repairs; an invented name changes what the user said. A name is a Dictionary
 /// Term, a mixed-case word ("OpenCode"), or a word capitalized mid-sentence.
-/// All-caps words are exempt: they abbreviate speech ("TTYL"). So is speech in
-/// a non-Latin script, whose names cannot be compared by spelling.
+/// All-caps words ("TTYL") and words with digits ("5GHz") are exempt because they
+/// are not written as spoken. So is speech in a non-Latin script, whose names
+/// cannot be compared by spelling.
 fn introduces_unheard_name(
     wording: &str,
     sources: &[SourceTranscript],
@@ -2581,32 +2582,51 @@ fn introduces_unheard_name(
         .map(|source| {
             source
                 .text
-                .split_whitespace()
+                .split(|c: char| c.is_whitespace() || NAME_SEPARATORS.contains(&c))
                 .map(joined_letters)
                 .filter(|word| !word.is_empty())
                 .collect()
         })
         .collect();
+    // Names already known to be heard, so a repeated name is searched once.
+    let mut known: HashSet<String> = heard.iter().flatten().cloned().collect();
     let mut sentence_start = true;
     for token in wording.split_whitespace() {
-        let opens_sentence = sentence_start || token.starts_with(['"', '\u{201c}', '(']);
-        sentence_start = !token.ends_with(|last: char| last.is_alphanumeric() || last == ',');
-        let bare = token.trim_matches(|edge: char| !edge.is_alphanumeric());
-        // "Chrome's" names Chrome; "I'm" names nobody.
-        let bare = bare.split(['\'', '\u{2019}']).next().unwrap_or(bare);
-        let name = joined_letters(bare);
-        if name.chars().count() < 2 || !bare.contains(char::is_lowercase) {
-            continue;
-        }
-        let capitalized = bare.starts_with(char::is_uppercase);
-        let mixed_case = bare.chars().skip(1).any(char::is_uppercase);
-        let is_name = mixed_case || (capitalized && !opens_sentence) || dictionary.contains(&name);
-        if is_name && !heard.iter().any(|words| name_was_heard(&name, words)) {
-            return true;
+        let opens_sentence = sentence_start;
+        sentence_start = token
+            .trim_end_matches(['"', '\'', '\u{201d}', '\u{2019}', ')'])
+            .ends_with(['.', '!', '?', ':', '\u{2026}'])
+            || !token.contains(char::is_alphanumeric);
+        // "Next.js" and "src/FooBar.ts" are several names, spoken with the
+        // separator as a word ("dot", "slash").
+        for (index, part) in token.split(NAME_SEPARATORS).enumerate() {
+            let part = part.trim_matches(|edge: char| !edge.is_alphanumeric());
+            // "Chrome's" names Chrome; "I'm" names nobody.
+            let part = part.split(['\'', '\u{2019}']).next().unwrap_or(part);
+            let name = joined_letters(part);
+            if name.chars().count() < 2
+                || !part.contains(char::is_lowercase)
+                || part.contains(char::is_numeric)
+            {
+                continue;
+            }
+            let capitalized = part.starts_with(char::is_uppercase);
+            let mixed_case = part.chars().skip(1).any(char::is_uppercase);
+            let is_name = mixed_case
+                || (capitalized && !(opens_sentence && index == 0))
+                || dictionary.contains(&name);
+            if is_name && !known.contains(&name) {
+                if !heard.iter().any(|words| name_was_heard(&name, words)) {
+                    return true;
+                }
+                known.insert(name);
+            }
         }
     }
     false
 }
+
+const NAME_SEPARATORS: [char; 3] = ['.', '/', '_'];
 
 /// A name was heard if one or two adjacent words sound like it ("open code"),
 /// or any run of words spells it exactly ("g i t h u b").
