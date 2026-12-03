@@ -2590,24 +2590,27 @@ fn introduces_unheard_name(
         .collect();
     // Names already known to be heard, so a repeated name is searched once.
     let mut known: HashSet<String> = heard.iter().flatten().cloned().collect();
+    let mut was_heard = |name: String| {
+        known.contains(&name)
+            || (heard.iter().any(|words| name_was_heard(&name, words)) && known.insert(name))
+    };
     let mut sentence_start = true;
+    let mut after_number = false;
     for token in wording.split_whitespace() {
         let opens_sentence = sentence_start;
+        let follows_number = after_number;
+        after_number = token.ends_with(char::is_numeric);
         sentence_start = token
             .trim_end_matches(['"', '\'', '\u{201d}', '\u{2019}', ')'])
             .ends_with(['.', '!', '?', ':', '\u{2026}'])
-            || !token.contains(char::is_alphanumeric);
+            || (opens_sentence && !token.contains(char::is_alphanumeric));
         // "Next.js" and "src/FooBar.ts" are several names, spoken with the
         // separator as a word ("dot", "slash").
         for (index, part) in token.split(NAME_SEPARATORS).enumerate() {
-            let part = part.trim_matches(|edge: char| !edge.is_alphanumeric());
-            // "Chrome's" names Chrome; "I'm" names nobody.
-            let part = part.split(['\'', '\u{2019}']).next().unwrap_or(part);
+            let part = without_contraction(part);
             let name = joined_letters(part);
-            if name.chars().count() < 2
-                || !part.contains(char::is_lowercase)
-                || part.contains(char::is_numeric)
-            {
+            let is_unit = follows_number && index == 0 && name.chars().count() <= 4;
+            if !written_as_spoken(part) || is_unit {
                 continue;
             }
             let capitalized = part.starts_with(char::is_uppercase);
@@ -2615,15 +2618,43 @@ fn introduces_unheard_name(
             let is_name = mixed_case
                 || (capitalized && !(opens_sentence && index == 0))
                 || dictionary.contains(&name);
-            if is_name && !known.contains(&name) {
-                if !heard.iter().any(|words| name_was_heard(&name, words)) {
-                    return true;
-                }
-                known.insert(name);
+            if !is_name || was_heard(name) {
+                continue;
+            }
+            // "Monday\u{2013}Friday" was heard if both of its names were.
+            if !part.contains(DASHES)
+                || part.split(DASHES).any(|piece| {
+                    written_as_spoken(piece)
+                        && piece.contains(char::is_uppercase)
+                        && !was_heard(joined_letters(piece))
+                })
+            {
+                return true;
             }
         }
     }
     false
+}
+
+const DASHES: [char; 3] = ['-', '\u{2013}', '\u{2014}'];
+
+/// All caps ("TTYL") and digits ("5GHz") are not spelled the way they are spoken.
+fn written_as_spoken(word: &str) -> bool {
+    word.chars().filter(|c| c.is_alphanumeric()).count() >= 2
+        && word.contains(char::is_lowercase)
+        && !word.contains(char::is_numeric)
+}
+
+/// "Chrome's" names Chrome and "I'm" names nobody, but "O'Reilly" is one name.
+fn without_contraction(word: &str) -> &str {
+    let mut word = word.trim_matches(|edge: char| !edge.is_alphanumeric());
+    while let Some((stem, ending)) = word.rsplit_once(['\'', '\u{2019}']) {
+        if ending.chars().count() > 2 {
+            break;
+        }
+        word = stem;
+    }
+    word
 }
 
 const NAME_SEPARATORS: [char; 3] = ['.', '/', '_'];

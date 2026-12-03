@@ -442,18 +442,27 @@ async fn a_name_neither_provider_heard_is_rejected() {
 }
 
 #[tokio::test]
-async fn a_quoted_name_neither_provider_heard_is_rejected() {
-    let decision = reconstruct_pair(
-        "send the parcel to the office tomorrow",
-        "sent a partial two the orifice to morrow",
+async fn punctuation_does_not_hide_a_name_neither_provider_heard() {
+    for rewrite in [
         "Send the parcel to \u{201c}Kyoto\u{201d} tomorrow.",
-        &[],
-    )
-    .await;
-    assert_eq!(
-        decision.intent_reconstruction.unwrap().outcome,
-        IntentReconstructionOutcome::Rejected
-    );
+        "Send the parcel to O\u{2019}Reilly tomorrow.",
+        "Send the parcel \u{2014} Kyoto tomorrow.",
+        "Send the parcel to office\u{2014}Kyoto tomorrow.",
+    ] {
+        let decision = reconstruct_pair(
+            "send the parcel to the office tomorrow",
+            "sent a partial two the orifice to morrow",
+            rewrite,
+            &[],
+        )
+        .await;
+        assert_eq!(
+            decision.intent_reconstruction.unwrap().outcome,
+            IntentReconstructionOutcome::Rejected,
+            "{rewrite}"
+        );
+        assert!(decision.validation_reason.contains("name"), "{rewrite}");
+    }
 }
 
 #[tokio::test]
@@ -483,6 +492,21 @@ async fn names_a_provider_heard_approximately_are_kept() {
             "move the page to next dot js and source slash foo bar dot ts",
             "moved a page two next dot chess and sauce slash foo bar dot tea",
             "Move the page to Next.js and src/FooBar.ts.",
+        ),
+        (
+            "book the room for monday through friday please",
+            "cook a broom four monday threw friday police",
+            "Book the room for Monday\u{2013}Friday please.",
+        ),
+        (
+            "set the limit to five mebibytes per second",
+            "said a limit two five maybe bites a second",
+            "Set the limit to 5 MiB/s.",
+        ),
+        (
+            "connect the laptop to wifi and ask o'reilly",
+            "collect a lap top two wifi and tusk oh riley",
+            "Connect the laptop to Wi-Fi and ask O\u{2019}Reilly.",
         ),
         (
             "चैटजीपीटी खोलो और build चलाओ",
