@@ -350,6 +350,9 @@ def _narilabs(job: Job) -> str:
     ws = _WebSocket(job.url("/v1/realtime?intent=transcription"), {"Authorization": f"Bearer {job.key('NARILABS_API_KEY')}"}, job.call.timeout, job.call)
     try:
         session: dict[str, Any] = {"model": job.candidate.model, "language": job.language or None, "turn_detection": None}
+        # Production sends the user's dictionary here; the bench sends none unless asked.
+        if prompt := os.environ.get("CLOUD_BENCH_NARILABS_PROMPT", ""):
+            session["prompt"] = prompt
         ws.send_text(json.dumps({"type": "session.configure", "session": session}))
         order: list[str] = []
         finals: dict[str, str] = {}
