@@ -930,11 +930,14 @@ fn run_keys(
         };
         match answer {
             SetupAnswer::CheckKey { provider, text } => {
-                let slot = slot_for(provider, &mut groq, &mut deepgram);
-                check_entered(slot, &text, link, store, validator);
+                if let Some(slot) = slot_for(provider, &mut groq, &mut deepgram) {
+                    check_entered(slot, &text, link, store, validator);
+                }
             }
             SetupAnswer::PasteClipboard { provider } => {
-                let slot = slot_for(provider, &mut groq, &mut deepgram);
+                let Some(slot) = slot_for(provider, &mut groq, &mut deepgram) else {
+                    continue;
+                };
                 match clipboard() {
                     ClipboardRead::Unavailable => key_note(link, provider, NO_CLIPBOARD),
                     ClipboardRead::Empty => key_note(link, provider, NOTHING_TO_PASTE),
@@ -950,7 +953,9 @@ fn run_keys(
                 }
             }
             SetupAnswer::SaveAnyway { provider } => {
-                slot_for(provider, &mut groq, &mut deepgram).save_anyway(link, store);
+                if let Some(slot) = slot_for(provider, &mut groq, &mut deepgram) {
+                    slot.save_anyway(link, store);
+                }
             }
             SetupAnswer::KeysDone => break false,
             SetupAnswer::Left => break true,
@@ -977,14 +982,17 @@ fn run_keys(
     }
 }
 
+/// Setup asks for the Groq and Deepgram keys only; the Nari Labs key is
+/// entered from Settings.
 fn slot_for<'a>(
     provider: Provider,
     groq: &'a mut KeySlot,
     deepgram: &'a mut KeySlot,
-) -> &'a mut KeySlot {
+) -> Option<&'a mut KeySlot> {
     match provider {
-        Provider::Groq => groq,
-        Provider::Deepgram => deepgram,
+        Provider::Groq => Some(groq),
+        Provider::Deepgram => Some(deepgram),
+        Provider::Narilabs => None,
     }
 }
 

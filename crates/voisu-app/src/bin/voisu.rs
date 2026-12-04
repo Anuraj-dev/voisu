@@ -390,8 +390,8 @@ fn set_deepgram(enabled: bool) -> ExitCode {
     }
 }
 
-/// Reads or persists an On/Off setting. Each is read where it is used, so a
-/// change applies without a restart.
+/// Reads or persists an On/Off setting. Most are read where they are used, so
+/// a change applies without a restart; `narilabs` is read at daemon start.
 fn switch_command(switch: Switch, state: Option<bool>) -> ExitCode {
     let word = |on: bool| if on { "on" } else { "off" };
     let Some(on) = state else {
@@ -412,6 +412,9 @@ fn switch_command(switch: Switch, state: Option<bool>) -> ExitCode {
                 word(on),
                 switch_meaning(switch, on)
             );
+            if switch == Switch::Narilabs {
+                println!("Restart Voisu to use it: voisu service restart");
+            }
             ExitCode::SUCCESS
         }
         Err(message) => fail(4, &message),
@@ -503,6 +506,7 @@ fn switch_label(switch: Switch) -> &'static str {
     match switch {
         Switch::UpdateCheck => "Update check",
         Switch::StarPrompt => "Star prompt",
+        Switch::Narilabs => "Nari Labs",
     }
 }
 
@@ -516,6 +520,10 @@ fn switch_meaning(switch: Switch, on: bool) -> &'static str {
         }
         (Switch::StarPrompt, true) => "after a few days of use Voisu may ask for a GitHub star",
         (Switch::StarPrompt, false) => "Voisu never asks for a GitHub star",
+        (Switch::Narilabs, true) => {
+            "for testing: Nari Labs alone transcribes cloud Recordings; no Groq, Deepgram or Intent Reconstruction"
+        }
+        (Switch::Narilabs, false) => "cloud Recordings use Groq and Deepgram",
     }
 }
 
@@ -872,6 +880,11 @@ fn parse_command() -> Result<CliAction, String> {
             Switch::UpdateCheck,
             Some(parse_on_off(state, "update-check")?),
         )),
+        [command] if command == "narilabs" => Ok(CliAction::Switch(Switch::Narilabs, None)),
+        [command, state] if command == "narilabs" => Ok(CliAction::Switch(
+            Switch::Narilabs,
+            Some(parse_on_off(state, "narilabs")?),
+        )),
         [command] if command == "star" => Ok(CliAction::Star),
         [command] if command == "local-unload" => Ok(CliAction::LocalUnload(None)),
         [command, after] if command == "local-unload" => Ok(CliAction::LocalUnload(Some(
@@ -1026,7 +1039,8 @@ fn parse_provider(value: &str) -> Result<Provider, String> {
     match value {
         "groq" => Ok(Provider::Groq),
         "deepgram" => Ok(Provider::Deepgram),
-        _ => Err("provider must be groq or deepgram".to_owned()),
+        "narilabs" => Ok(Provider::Narilabs),
+        _ => Err("provider must be groq, deepgram or narilabs".to_owned()),
     }
 }
 
@@ -1044,9 +1058,12 @@ commands:
   history [--json|--verbose]    list recent Recordings
   export <recording-id>         print one Recording's details for a bug report
   doctor [--verbose|-v]         check that everything works
-  key set <groq|deepgram>       save a key (reads it from standard input)
-  key check <groq|deepgram>     check that a saved key works
+  key set <groq|deepgram|narilabs>
+                                save a key (reads it from standard input)
+  key check <groq|deepgram|narilabs>
+                                check that a saved key works
   deepgram <on|off>             use Deepgram alongside Groq
+  narilabs [on|off]             for testing: Nari Labs alone, no Groq or Deepgram
   engine <local|cloud>          transcribe on this computer or online
   delivery [paste|copy]         paste the text for you, or only copy it
   writing [clean|exact]         fix grammar and misheard words, or keep your words as spoken

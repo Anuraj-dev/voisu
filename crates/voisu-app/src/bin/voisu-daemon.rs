@@ -40,7 +40,7 @@ use voisu_app::smart_writing::{
 use voisu_app::system::{
     CAPTURE_FINALIZE_DEADLINE, COPY_MODE_REASON, CredentialPreparationOwner,
     DIAGNOSTIC_RESPONSE_DEADLINE, DeepgramProvider, FedoraShortcutPortal, GrammarCapability,
-    GroqProvider, INTENT_RECONSTRUCTION_DEADLINE, MergeResultValidator,
+    GroqProvider, INTENT_RECONSTRUCTION_DEADLINE, MergeResultValidator, NarilabsProvider,
     PROCESSING_RESPONSE_DEADLINE, PROVIDER_COMPLETION_DEADLINE, PipeWireCapture,
     PortalClipboardDelivery, ProviderReaper, RECONCILIATION_DEADLINE, RECOVERY_ABORT_DEADLINE,
     WlClipboard, clipboard_backend_display_reachable,
@@ -568,7 +568,9 @@ async fn actor_loop(
     // when OFF (via `voisu deepgram off` or VOISU_DISABLE_DEEPGRAM) the Deepgram
     // adapter is a no-network stand-in so `begin_recording` never opens a Deepgram
     // stream and the completion barrier waits on Groq alone.
-    let deepgram_enabled = voisu_app::config::deepgram_enabled();
+    // While `narilabs` is on, Nari Labs rides the second Provider slot alone
+    // and Deepgram is the same no-network stand-in as `voisu deepgram off`.
+    let deepgram_enabled = voisu_app::config::deepgram_enabled() && !narilabs_enabled();
     // Delivery mode was resolved once before the actor started. A running
     // daemon keeps that choice until its next restart.
     // Production adapters are built only at a Recording or replay boundary,
@@ -582,19 +584,9 @@ async fn actor_loop(
     // The processing supervisor cannot inspect task-local provider state after a
     // panic, so retain the providers configured for this Recording beside the
     // actor-owned adapters and pass that list into every supervised stop path.
-    let configured_providers = vec![Provider::Deepgram, Provider::Groq];
-    let intent_reconstruction = voisu_app::config::intent_reconstruction_enabled();
-    let mut validator: Option<Box<dyn TranscriptValidator>> = if controlled {
-        Some(Box::new(ControlledValidator::from_env(
-            intent_reconstruction,
-        )))
-    } else if intent_reconstruction {
-        Some(Box::new(MergeResultValidator::intent_reconstruction(
-            reaper.clone(),
-        )))
-    } else {
-        Some(Box::new(MergeResultValidator::new(reaper.clone())))
-    };
+    let configured_providers = vec![Provider::Deepgram, second_provider()];
+    let mut validator: Option<Box<dyn TranscriptValidator>> =
+        Some(build_validator(controlled, &reaper));
     let mut delivery: Option<Box<dyn DeliveryAdapter>> = Some(initial_delivery);
     // The desktop-approved Trigger Key binding, once the portal listener reports
     // it. `None` means no Trigger Key is bound (portal unavailable or denied),
@@ -848,7 +840,12 @@ async fn actor_loop(
                     ));
                     continue;
                 }
-                if admitted_mode == AsrMode::Cloud {
+                // Nari Labs alone makes no Groq grammar or DPR call; both
+                // stay unconstructed, and network-free formatting still runs.
+                if admitted_mode == AsrMode::Cloud && narilabs_enabled() {
+                    grammar_adapter = None;
+                    dpr_client = None;
+                } else if admitted_mode == AsrMode::Cloud {
                     let owned = cloud_ownership::construct_for_cloud(
                         admitted_mode,
                         controlled,
@@ -1052,7 +1049,7 @@ async fn actor_loop(
                         // and handed to both request builders.
                         let transcription_language = voisu_app::config::transcription_language();
                         let mut language_declarations =
-                            vec![(Provider::Groq, transcription_language.clone())];
+                            vec![(second_provider(), transcription_language.clone())];
                         if deepgram_enabled {
                             language_declarations
                                 .push((Provider::Deepgram, transcription_language.clone()));
@@ -1422,7 +1419,7 @@ async fn actor_loop(
                                 .provider_stream
                                 .as_ref()
                                 .map(|stream| stream.provider());
-                            for provider in [Provider::Deepgram, Provider::Groq] {
+                            for provider in [Provider::Deepgram, second_provider()] {
                                 if record
                                     .provider_failures
                                     .iter()
@@ -2226,8 +2223,45 @@ fn build_deepgram_provider(
     }
 }
 
-/// Builds Groq from the same pre-resolved snapshot as Deepgram. Controlled
-/// tests do not issue Whisper requests, so their provider has no prompt.
+/// The `narilabs` setting, read once at daemon start like the Deepgram
+/// toggle. A process static so the filesystem-free rebuild tails can consult
+/// it; the actor reads it before its first Recording.
+static NARILABS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+fn narilabs_enabled() -> bool {
+    *NARILABS.get_or_init(voisu_app::config::narilabs_enabled)
+}
+
+/// The Provider in the second slot: Nari Labs while `narilabs` is on, else Groq.
+fn second_provider() -> Provider {
+    if narilabs_enabled() {
+        Provider::Narilabs
+    } else {
+        Provider::Groq
+    }
+}
+
+/// The validator for cloud Recordings. Nari Labs alone gets the network-free
+/// source-only validator: no reconciliation, repair, or Intent
+/// Reconstruction request.
+fn build_validator(controlled: bool, reaper: &ProviderReaper) -> Box<dyn TranscriptValidator> {
+    if narilabs_enabled() {
+        return Box::new(MergeResultValidator::source_only());
+    }
+    let intent_reconstruction = voisu_app::config::intent_reconstruction_enabled();
+    if controlled {
+        Box::new(ControlledValidator::from_env(intent_reconstruction))
+    } else if intent_reconstruction {
+        Box::new(MergeResultValidator::intent_reconstruction(reaper.clone()))
+    } else {
+        Box::new(MergeResultValidator::new(reaper.clone()))
+    }
+}
+
+/// Builds the second-slot provider (Groq, or Nari Labs while `narilabs` is
+/// on) from the same pre-resolved snapshot as Deepgram. Nari Labs takes the
+/// dictionary prompt as its session `prompt`. Controlled tests do not issue
+/// requests, so their provider has no prompt.
 fn build_groq_provider(
     controlled: bool,
     whisper_prompt: String,
@@ -2236,7 +2270,13 @@ fn build_groq_provider(
 ) -> Box<dyn TranscriptProvider> {
     local_routing::note_cloud_capability_used();
     if controlled {
-        Box::new(ControlledProvider::from_env(Provider::Groq))
+        Box::new(ControlledProvider::from_env(second_provider()))
+    } else if narilabs_enabled() {
+        Box::new(NarilabsProvider::with_prompt_and_language(
+            reaper.clone(),
+            whisper_prompt,
+            language,
+        ))
     } else {
         Box::new(GroqProvider::with_prompt_and_language(
             reaper.clone(),
@@ -2284,7 +2324,7 @@ fn begin_recording(
                 error,
                 capture: Some(active_capture),
                 provider_stream: Some(deepgram_stream),
-                failed_provider: Some(Provider::Groq),
+                failed_provider: Some(second_provider()),
             });
         }
     };
@@ -3218,21 +3258,11 @@ fn rebuild_recording_adapters(
     delivery_mode: DeliveryMode,
     reaper: &ProviderReaper,
 ) -> (Box<dyn TranscriptValidator>, Box<dyn DeliveryAdapter>) {
-    let intent_reconstruction = voisu_app::config::intent_reconstruction_enabled();
+    let validator = build_validator(controlled, reaper);
     if controlled {
-        (
-            Box::new(ControlledValidator::from_env(intent_reconstruction)),
-            Box::new(ControlledDelivery),
-        )
+        (validator, Box::new(ControlledDelivery))
     } else {
-        (
-            if intent_reconstruction {
-                Box::new(MergeResultValidator::intent_reconstruction(reaper.clone()))
-            } else {
-                Box::new(MergeResultValidator::new(reaper.clone()))
-            },
-            build_delivery_adapter(false, delivery_mode).0,
-        )
+        (validator, build_delivery_adapter(false, delivery_mode).0)
     }
 }
 
@@ -3374,7 +3404,7 @@ fn account_for_missing_providers(
     provider_failures: &mut Vec<ProviderFailure>,
     diagnostic: &str,
 ) {
-    for provider in [Provider::Deepgram, Provider::Groq] {
+    for provider in [Provider::Deepgram, second_provider()] {
         let has_source = source_records
             .iter()
             .any(|source| source.provider == provider);
@@ -3544,30 +3574,19 @@ fn rebuild_replay_adapters(
     }
     let deepgram =
         build_deepgram_provider(deepgram_enabled, controlled, keyterms, language, reaper);
-    if controlled {
-        (
-            deepgram,
-            Box::new(ControlledProvider::from_env(Provider::Groq)),
-            Box::new(ControlledValidator::from_env(
-                voisu_app::config::intent_reconstruction_enabled(),
-            )),
-        )
+    // Controlled replay builds its stand-in directly: it never notes a cloud
+    // capability use, as before Nari Labs existed.
+    let second: Box<dyn TranscriptProvider> = if controlled {
+        Box::new(ControlledProvider::from_env(second_provider()))
     } else {
-        (
-            deepgram,
-            build_groq_provider(
-                false,
-                whisper_prompt.to_owned(),
-                language.to_owned(),
-                reaper,
-            ),
-            if voisu_app::config::intent_reconstruction_enabled() {
-                Box::new(MergeResultValidator::intent_reconstruction(reaper.clone()))
-            } else {
-                Box::new(MergeResultValidator::new(reaper.clone()))
-            },
+        build_groq_provider(
+            false,
+            whisper_prompt.to_owned(),
+            language.to_owned(),
+            reaper,
         )
-    }
+    };
+    (deepgram, second, build_validator(controlled, reaper))
 }
 
 /// Replays a fixed captured fixture named `fixture_name` — which must live
@@ -4493,6 +4512,7 @@ impl ControlledProvider {
         let provider_delay_name = match provider {
             Provider::Deepgram => "VOISU_TEST_DEEPGRAM_DELAY_MS",
             Provider::Groq => "VOISU_TEST_GROQ_DELAY_MS",
+            Provider::Narilabs => "VOISU_TEST_NARILABS_DELAY_MS",
         };
         let delay = if std::env::var_os(provider_delay_name).is_some() {
             env_millis(provider_delay_name)
@@ -4506,7 +4526,7 @@ impl ControlledProvider {
         // exercised.
         let fail_start_once = match std::env::var("VOISU_TEST_PROVIDER_START_FAILURE") {
             Ok(target) if target == "deepgram" => provider == Provider::Deepgram,
-            Ok(_) => provider == Provider::Groq,
+            Ok(_) => provider != Provider::Deepgram,
             Err(_) => false,
         };
         let fail_abort = std::env::var_os("VOISU_TEST_PROVIDER_ABORT_FAILURE").is_some();
@@ -4520,6 +4540,7 @@ impl ControlledProvider {
         let transcript_name = match provider {
             Provider::Deepgram => "VOISU_TEST_DEEPGRAM_TRANSCRIPT",
             Provider::Groq => "VOISU_TEST_GROQ_TRANSCRIPT",
+            Provider::Narilabs => "VOISU_TEST_NARILABS_TRANSCRIPT",
         };
         let text = std::env::var(transcript_name)
             .unwrap_or_else(|_| "controlled Source Transcript".to_owned());

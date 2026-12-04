@@ -1,4 +1,4 @@
-//! Portable cloud pipeline: the Groq and Deepgram transcript providers,
+//! Portable cloud pipeline: the Groq, Deepgram and Nari Labs transcript providers,
 //! Groq reconciliation and Intent Reconstruction, the provider auth probes,
 //! the Developer Prompt Rendering and Minimal Grammar HTTP clients, the
 //! network-free local formatting render, and the bounded subprocess runner
@@ -30,12 +30,14 @@ pub mod process;
 mod cleanup;
 mod deepgram;
 mod groq;
+mod narilabs;
 mod provider_http;
 mod reconcile;
 
 pub use cleanup::*;
 pub use deepgram::*;
 pub use groq::*;
+pub use narilabs::*;
 pub use provider_http::*;
 pub use reconcile::*;
 

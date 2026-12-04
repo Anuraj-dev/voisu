@@ -227,6 +227,16 @@ pub fn execute(job: Job, replies: &Sender<Reply>) {
             },
             &[Refresh::Settings],
         )),
+        Job::SetNarilabs(on) => send(applied_setting(
+            config::set_switch(config::Switch::Narilabs, on),
+            format!("Nari Labs turned {}.", if on { "on" } else { "off" }),
+            "Restart Voisu to apply.",
+            &[
+                Refresh::Settings,
+                Refresh::Doctor,
+                Refresh::PendingRestart(SettingsRow::Narilabs),
+            ],
+        )),
         Job::SetStarPrompt(on) => send(applied_setting(
             config::set_switch(config::Switch::StarPrompt, on),
             format!("Star prompt turned {}.", if on { "on" } else { "off" }),
@@ -290,6 +300,7 @@ fn load_settings() -> SettingsSnapshot {
         rendering: config::rendering_policy(),
         tone: config::tone(),
         deepgram: config::deepgram_enabled(),
+        narilabs: config::narilabs_enabled(),
         local_idle_unload: config::local_idle_unload(),
         local_device: config::local_device(),
         local_model: config::local_model(),
@@ -490,8 +501,10 @@ fn close_star() -> Reply {
 
 /// Setup has not run when Cloud mode has no key stored for either Provider. A
 /// locked or missing keyring is a different problem, and the doctor reports it.
+/// While `narilabs` is on neither key is used; the doctor reports the Nari Labs
+/// key instead.
 fn setup_needed() -> bool {
-    if crate::local_setup::is_local_mode() {
+    if crate::local_setup::is_local_mode() || config::narilabs_enabled() {
         return false;
     }
     let mut store = SecretToolStore;

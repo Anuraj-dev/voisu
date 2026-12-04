@@ -510,6 +510,10 @@ pub enum Switch {
     /// `star_prompt`: the one-time GitHub star prompt. Off hides both the
     /// notification and the TUI Home line.
     StarPrompt,
+    /// `narilabs`: transcribe cloud Recordings with Nari Labs alone, with no
+    /// Groq, Deepgram, or Intent Reconstruction call. Off by default; for
+    /// testing. The daemon reads it once at start.
+    Narilabs,
 }
 
 impl Switch {
@@ -517,6 +521,26 @@ impl Switch {
         match self {
             Switch::UpdateCheck => "update_check",
             Switch::StarPrompt => "star_prompt",
+            Switch::Narilabs => "narilabs",
+        }
+    }
+
+    /// The value when the key is absent or there is no config file.
+    fn when_missing(self) -> bool {
+        match self {
+            Switch::UpdateCheck | Switch::StarPrompt => true,
+            Switch::Narilabs => false,
+        }
+    }
+
+    /// The comment written above the key, if any. A rewrite replaces it, so
+    /// it never accumulates.
+    fn comment(self) -> Option<&'static str> {
+        match self {
+            Switch::UpdateCheck | Switch::StarPrompt => None,
+            Switch::Narilabs => Some(
+                "# Nari Labs alone (testing): no Groq, Deepgram, or Intent Reconstruction. `voisu narilabs on|off`; restart Voisu to apply.",
+            ),
         }
     }
 
@@ -527,8 +551,14 @@ impl Switch {
         match self {
             Switch::UpdateCheck => false,
             Switch::StarPrompt => true,
+            Switch::Narilabs => false,
         }
     }
+}
+
+/// Whether Nari Labs replaces Groq and Deepgram for cloud Recordings.
+pub fn narilabs_enabled() -> bool {
+    switch(Switch::Narilabs)
 }
 
 /// Whether `switch` is on in the user's config.
@@ -546,9 +576,9 @@ pub(crate) fn switch_at(path: &Path, switch: Switch) -> bool {
         Ok(contents) => match parse_switch(&contents, switch.key()) {
             Some(on) => on,
             None if has_root_key(&contents, switch.key()) => switch.when_unclear(),
-            None => true,
+            None => switch.when_missing(),
         },
-        Err(error) if error.kind() == ErrorKind::NotFound => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => switch.when_missing(),
         Err(_) => switch.when_unclear(),
     }
 }
@@ -1035,7 +1065,7 @@ pub(crate) fn set_switch_at(path: &Path, switch: Switch, on: bool) -> Result<Pat
             ));
         }
     };
-    write_atomic(path, parent, &merge_switch(&existing, switch.key(), on))?;
+    write_atomic(path, parent, &merge_switch(&existing, switch, on))?;
     Ok(path.to_path_buf())
 }
 
@@ -1068,13 +1098,29 @@ fn parse_switch(contents: &str, key: &str) -> Option<bool> {
 
 /// `existing` with the root `key` replaced by one `key = "on|off"` line at the
 /// end of the root table. Every other line is kept as it was.
-fn merge_switch(existing: &str, key: &str, on: bool) -> String {
-    merge_root_value(existing, key, if on { "\"on\"" } else { "\"off\"" })
+fn merge_switch(existing: &str, switch: Switch, on: bool) -> String {
+    merge_root_value_with_comment(
+        existing,
+        switch.key(),
+        if on { "\"on\"" } else { "\"off\"" },
+        switch.comment(),
+    )
 }
 
 /// `existing` with the root `key` replaced by one `key = value` line at the
 /// end of the root table; `value` is already a TOML literal.
 fn merge_root_value(existing: &str, key: &str, value: &str) -> String {
+    merge_root_value_with_comment(existing, key, value, None)
+}
+
+/// [`merge_root_value`], with `comment` (and any earlier copy of it in the
+/// root table) placed directly above the key.
+fn merge_root_value_with_comment(
+    existing: &str,
+    key: &str,
+    value: &str,
+    comment: Option<&str>,
+) -> String {
     let mut lines: Vec<&str> = Vec::new();
     let mut root_end = None;
     for line in existing.lines() {
@@ -1083,9 +1129,10 @@ fn merge_root_value(existing: &str, key: &str, value: &str) -> String {
             root_end = Some(lines.len());
         }
         let is_root_key = root_end.is_none()
-            && trimmed
+            && (trimmed
                 .split_once('=')
-                .is_some_and(|(name, _)| names_key(name, key));
+                .is_some_and(|(name, _)| names_key(name, key))
+                || comment.is_some_and(|comment| line.trim() == comment));
         if !is_root_key {
             lines.push(line);
         }
@@ -1096,6 +1143,9 @@ fn merge_root_value(existing: &str, key: &str, value: &str) -> String {
     }
     let setting = format!("{key} = {value}");
     lines.insert(insert_at, &setting);
+    if let Some(comment) = comment {
+        lines.insert(insert_at, comment);
+    }
     let mut out = lines.join("\n");
     out.push('\n');
     out
@@ -2856,6 +2906,41 @@ other_key = 5
         std::fs::create_dir(&unreadable).unwrap();
         assert!(!switch_at(&unreadable, Switch::UpdateCheck));
         assert!(switch_at(&unreadable, Switch::StarPrompt));
+    }
+
+    #[test]
+    fn narilabs_is_off_unless_set_on_and_its_comment_is_written_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voisu").join("config.toml");
+        // No file, then a file without the key: off.
+        assert!(!switch_at(&path, Switch::Narilabs));
+        write_tone(&path, Tone::Informal).unwrap();
+        assert!(!switch_at(&path, Switch::Narilabs));
+        // A value Voisu cannot read keeps it off too.
+        let unclear = dir.path().join("unclear.toml");
+        std::fs::write(&unclear, "narilabs = \"maybe\"\n").unwrap();
+        assert!(!switch_at(&unclear, Switch::Narilabs));
+
+        set_switch_at(&path, Switch::Narilabs, true).unwrap();
+        assert!(switch_at(&path, Switch::Narilabs));
+        set_switch_at(&path, Switch::Narilabs, false).unwrap();
+        set_switch_at(&path, Switch::Narilabs, true).unwrap();
+        assert!(switch_at(&path, Switch::Narilabs));
+        assert_eq!(read_tone(&path), Some(Tone::Informal));
+        let contents = std::fs::read_to_string(&path).unwrap();
+        let comment = Switch::Narilabs.comment().unwrap();
+        assert_eq!(contents.matches(comment).count(), 1, "{contents}");
+        assert!(
+            contents.contains(&format!("{comment}\nnarilabs = \"on\"\n")),
+            "{contents}"
+        );
+        assert_eq!(contents.matches("narilabs =").count(), 1, "{contents}");
+
+        set_switch_at(&path, Switch::Narilabs, false).unwrap();
+        assert!(!switch_at(&path, Switch::Narilabs));
+        // Turning it on never touches the other switches.
+        assert!(switch_at(&path, Switch::UpdateCheck));
+        assert!(switch_at(&path, Switch::StarPrompt));
     }
 
     #[test]

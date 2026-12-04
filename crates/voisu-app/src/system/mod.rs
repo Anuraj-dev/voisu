@@ -52,7 +52,7 @@ use voisu_cloud::process::*;
 pub use voisu_cloud::{
     AuthProbe, CleanupSupervisor, CloudHost, DEFAULT_GROQ_RECONCILIATION_MODEL, DeepgramProvider,
     GroqProvider, GroqReconciliationModel, INTENT_RECONSTRUCTION_DEADLINE, MergeResultValidator,
-    ProviderHttpClient, ProviderHttpRequest, RECONCILIATION_DEADLINE, ReapTask,
+    NarilabsProvider, ProviderHttpClient, ProviderHttpRequest, RECONCILIATION_DEADLINE, ReapTask,
     install_crypto_provider,
 };
 

@@ -573,10 +573,10 @@ mod tests {
         assert_eq!(lines[15], "   Groq key      Works");
         assert_eq!(lines[16], "   Deepgram key  Can't reach it");
         assert_eq!(lines[17], "   Deepgram      On");
-        // Five sections and a two-value guide overfill 80x24, so the Local and
-        // Voisu sections scroll into view as the selection moves down. The
-        // Local heading would sit alone on the last line, so a blank takes it.
-        assert_eq!(lines[18], "");
+        assert_eq!(lines[18], "   Nari Labs key Not checked");
+        // Five sections and a two-value guide overfill 80x24, so the rest of
+        // Cloud and the Local and Voisu sections scroll into view as the
+        // selection moves down.
         assert_eq!(lines[19], "   Where your speech becomes text.");
         assert_eq!(
             lines[20],
@@ -589,19 +589,19 @@ mod tests {
     fn a_scrolled_list_keeps_its_top_section_named() {
         let mut app = app_on('2');
         select(&mut app, SettingsRow::Star);
-        let lines = screen(&mut app, &UNICODE, (80, 24));
+        let lines = screen(&mut app, &UNICODE, (80, 26));
         // Writing scrolled off; its section's heading takes the top line.
         assert_eq!(lines[5], " Transcript");
         assert_eq!(lines[6], "   Layout        Auto");
-        assert_eq!(lines[16], " Voisu");
-        assert_eq!(lines[20], " ▌ Star on GitHub");
+        assert_eq!(lines[18], " Voisu");
+        assert_eq!(lines[22], " ▌ Star on GitHub");
     }
 
     #[test]
     fn a_scrolled_list_never_shows_a_heading_without_its_rows() {
         let mut app = app_on('2');
         select(&mut app, SettingsRow::StarPrompt);
-        let lines = screen(&mut app, &UNICODE, (90, 24));
+        let lines = screen(&mut app, &UNICODE, (90, 26));
         let list: Vec<&str> = lines[5..]
             .iter()
             .filter_map(|line| line.split_once('│').map(|(list, _)| list.trim_end()))
@@ -738,16 +738,18 @@ mod tests {
         assert_eq!(lines[17], beside("   Groq key      Works", ""));
         assert_eq!(lines[18], beside("   Deepgram key  Can't reach it", ""));
         assert_eq!(lines[19], beside("   Deepgram      On", ""));
-        assert_eq!(lines[21], beside(" Local", ""));
-        assert_eq!(lines[22], beside("   Local model   Auto", ""));
-        assert_eq!(lines[23], beside("   Local device  Auto", ""));
-        assert_eq!(lines[24], beside("   Local unload  Never", ""));
-        assert_eq!(lines[26], beside(" Voisu", ""));
-        assert_eq!(lines[27], beside("   Run setup", ""));
-        assert_eq!(lines[28], beside("   Update check  On", ""));
-        assert_eq!(lines[29], beside("   Star prompt   On", ""));
-        assert_eq!(lines[30], beside("   Star on GitHub", ""));
-        assert_eq!(lines[31], "", "nothing below the rows");
+        assert_eq!(lines[20], beside("   Nari Labs key Not checked", ""));
+        assert_eq!(lines[21], beside("   Nari Labs     Off", ""));
+        assert_eq!(lines[23], beside(" Local", ""));
+        assert_eq!(lines[24], beside("   Local model   Auto", ""));
+        assert_eq!(lines[25], beside("   Local device  Auto", ""));
+        assert_eq!(lines[26], beside("   Local unload  Never", ""));
+        assert_eq!(lines[28], beside(" Voisu", ""));
+        assert_eq!(lines[29], beside("   Run setup", ""));
+        assert_eq!(lines[30], beside("   Update check  On", ""));
+        assert_eq!(lines[31], beside("   Star prompt   On", ""));
+        assert_eq!(lines[32], beside("   Star on GitHub", ""));
+        assert_eq!(lines[33], "", "nothing below the rows");
 
         // Picking happens in the panel, the same lines gaining the highlight.
         let _ = press(&mut app, KeyCode::Enter, 0);
@@ -876,10 +878,10 @@ mod tests {
             app.settings_selected = index;
             let row = app.selected_setting();
 
-            // At 80x32 every section and row shows above a guide of up to two
+            // At 80x34 every section and row shows above a guide of up to two
             // values; a taller guide (Layout, Local unload) scrolls the rows to
             // keep the selected one in view.
-            let tall = joined(&screen(&mut app, &UNICODE, (80, 32)));
+            let tall = joined(&screen(&mut app, &UNICODE, (80, 34)));
             if row.choices().len() <= 2 {
                 for other in SettingsRow::ALL {
                     assert!(

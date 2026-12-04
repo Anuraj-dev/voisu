@@ -35,35 +35,39 @@ impl ProviderHttpClient {
     }
 
     /// The endpoint used for the cheapest authenticated round trip per provider.
-    fn probe_request(provider: Provider) -> ProviderHttpRequest {
+    /// `None` for Nari Labs, whose key is probed over its realtime websocket.
+    fn probe_request(provider: Provider) -> Option<ProviderHttpRequest> {
         match provider {
-            Provider::Groq => ProviderHttpRequest {
+            Provider::Groq => Some(ProviderHttpRequest {
                 url: "https://api.groq.com/openai/v1/models",
                 authorization_scheme: "Bearer",
-            },
-            Provider::Deepgram => ProviderHttpRequest {
+            }),
+            Provider::Deepgram => Some(ProviderHttpRequest {
                 url: "https://api.deepgram.com/v1/projects",
                 authorization_scheme: "Token",
-            },
+            }),
+            Provider::Narilabs => None,
         }
     }
 
     /// Performs a live credential round trip and classifies the outcome. A
     /// transport failure (curl missing, timeout, connection refused) is a
     /// transient `Unreachable`, never a wrong-key verdict. Tests bypass the
-    /// network via `VOISU_TEST_AUTH_{GROQ,DEEPGRAM}` (see `controlled_key_status`).
+    /// network via `VOISU_TEST_AUTH_{GROQ,DEEPGRAM,NARILABS}` (see
+    /// `controlled_key_status`).
     pub async fn check(&self, provider: Provider, credential: Credential) -> ProviderKeyStatus {
         let controlled = match provider {
             Provider::Groq => std::env::var_os("VOISU_TEST_AUTH_GROQ"),
             Provider::Deepgram => std::env::var_os("VOISU_TEST_AUTH_DEEPGRAM"),
+            Provider::Narilabs => std::env::var_os("VOISU_TEST_AUTH_NARILABS"),
         };
         if let Some(mode) = controlled {
             return controlled_key_status(&mode.to_string_lossy());
         }
-        match self
-            .authenticated_status(credential, Self::probe_request(provider))
-            .await
-        {
+        let Some(request) = Self::probe_request(provider) else {
+            return narilabs_key_status(credential).await;
+        };
+        match self.authenticated_status(credential, request).await {
             Ok(probe) => ProviderKeyStatus::classify(probe.status, probe.retry_after),
             Err(_) => ProviderKeyStatus::Unreachable,
         }
