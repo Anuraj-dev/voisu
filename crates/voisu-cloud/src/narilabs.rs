@@ -45,16 +45,6 @@ const NARILABS_CANCEL_POLL: Duration = Duration::from_millis(100);
 /// `client_event_id` on the acknowledgement.
 const NARILABS_COMMIT_EVENT_ID: &str = "voisu_end_of_input";
 
-/// Sent after the dictionary terms in every session prompt. Measured on the
-/// cloud bench (dictionary plus this hint, language `en`): English WER 14.0%
-/// to 12.8%, Hinglish 131.8% to 75.0%.
-pub const NARILABS_HINGLISH_HINT: &str = "Hinglish (Hindi mixed with English) is written in \
-Latin script, never Devanagari, e.g. 'kal subah meeting rakh lete hain, tab tak notes bhej dena'.";
-
-/// The instruction half of the hint, matched alone in case only it is echoed.
-const NARILABS_HINGLISH_RULE: &str =
-    "Hinglish (Hindi mixed with English) is written in Latin script, never Devanagari";
-
 /// Language codes `qwen3-asr` accepts. Anything else is sent as `null`, which
 /// asks the server to detect the language.
 const NARILABS_LANGUAGES: &[&str] = &[
@@ -64,8 +54,9 @@ const NARILABS_LANGUAGES: &[&str] = &[
 
 pub struct NarilabsProvider {
     host: Arc<dyn CloudHost>,
-    /// The comma-separated dictionary glossary; the session `prompt` is this
-    /// followed by [`NARILABS_HINGLISH_HINT`].
+    /// The comma-separated dictionary glossary, sent as the session `prompt`.
+    /// Hinglish comes back in Devanagari as often as not; the daemon
+    /// romanizes it locally, so the prompt carries no script instruction.
     prompt: String,
     /// The Recording's resolved transcription-language snapshot.
     language: String,
@@ -104,20 +95,15 @@ impl TranscriptProvider for NarilabsProvider {
     }
 }
 
-/// The session prompt: the dictionary glossary, then the Hinglish hint.
+/// The session prompt: the dictionary glossary alone.
 pub fn narilabs_session_prompt(glossary: &str) -> String {
-    let glossary = glossary.trim().trim_end_matches(['.', ',']);
-    if glossary.is_empty() {
-        NARILABS_HINGLISH_HINT.to_owned()
-    } else {
-        format!("{glossary}. {NARILABS_HINGLISH_HINT}")
-    }
+    glossary.trim().trim_end_matches(['.', ',']).to_owned()
 }
 
 /// `qwen3-asr` reads its prompt back as the transcript when it hears no
 /// speech, so every completed item is filtered against that prompt.
 fn narilabs_prompt_echo(glossary: &str) -> PromptEcho {
-    PromptEcho::new(glossary, &[NARILABS_HINGLISH_HINT, NARILABS_HINGLISH_RULE])
+    PromptEcho::new(glossary, &[])
 }
 
 fn narilabs_base_url() -> String {
@@ -1070,10 +1056,7 @@ mod tests {
         assert_eq!(configure["type"], "session.configure");
         assert_eq!(configure["session"]["model"], "qwen3-asr");
         assert_eq!(configure["session"]["language"], "en");
-        assert_eq!(
-            configure["session"]["prompt"],
-            format!("{TEST_GLOSSARY}. {NARILABS_HINGLISH_HINT}")
-        );
+        assert_eq!(configure["session"]["prompt"], TEST_GLOSSARY);
         assert!(configure["session"]["turn_detection"].is_null());
         assert_eq!(audio, pcm, "every PCM byte must arrive, in order");
         drop(stream);
@@ -1094,14 +1077,13 @@ mod tests {
                 serde_json::json!({"type": "session.configured"}),
             )
             .await;
-            let prompt_echo = format!("{TEST_GLOSSARY}. {NARILABS_HINGLISH_HINT}");
+            let prompt_echo = format!("{TEST_GLOSSARY}.");
             while let Some(message) = next_json(&mut socket).await {
                 if message["type"] == "input_audio_buffer.commit" {
                     for (item, text) in [
                         ("a", format!("{TEST_GLOSSARY} So the plan is simple.")),
                         ("b", prompt_echo.clone()),
                         ("c", "Ask Claude Code to fix waybar.".to_owned()),
-                        ("d", NARILABS_HINGLISH_HINT.to_owned()),
                     ] {
                         send(&mut socket, completed(item, &text, "max_duration")).await;
                     }
@@ -1140,12 +1122,9 @@ mod tests {
     }
 
     #[test]
-    fn the_session_prompt_is_the_glossary_then_the_hinglish_hint() {
-        assert_eq!(narilabs_session_prompt(""), NARILABS_HINGLISH_HINT);
-        assert_eq!(
-            narilabs_session_prompt("Voisu, Groq"),
-            format!("Voisu, Groq. {NARILABS_HINGLISH_HINT}")
-        );
+    fn the_session_prompt_is_the_glossary_alone() {
+        assert_eq!(narilabs_session_prompt(""), "");
+        assert_eq!(narilabs_session_prompt("Voisu, Groq."), "Voisu, Groq");
     }
 
     #[tokio::test]
