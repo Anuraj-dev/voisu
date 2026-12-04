@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import concurrent.futures
 from dataclasses import dataclass
 import json
@@ -27,6 +28,8 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -36,6 +39,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import benchmark  # noqa: E402  (sibling module; scorer is reused, not reimplemented)
@@ -253,6 +257,137 @@ def _cloudflare(job: Job) -> str:
     return (data.get("result") or data)["text"]
 
 
+class _WebSocket:
+    """Minimal stdlib WebSocket client (RFC 6455): text frames out, text and
+    close frames in, pings answered. Enough for one Nari Labs session."""
+
+    def __init__(self, url: str, headers: Mapping[str, str], timeout: float, call: Call):
+        parsed = urllib.parse.urlsplit(url)
+        secure = parsed.scheme == "wss"
+        port = parsed.port or (443 if secure else 80)
+        try:
+            sock = socket.create_connection((parsed.hostname, port), timeout=timeout)
+            if secure:
+                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=parsed.hostname)
+        except OSError as exc:
+            raise ProviderError(call.redact(f"connect failed: {exc}")) from exc
+        self.sock = sock
+        self.reader = sock.makefile("rb")
+        key = base64.b64encode(os.urandom(16)).decode()
+        path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+        lines = [f"GET {path} HTTP/1.1", f"Host: {parsed.netloc}", "Upgrade: websocket", "Connection: Upgrade", f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13", "User-Agent: voisu-cloud-bench/1"]
+        lines += [f"{k}: {v}" for k, v in headers.items()]
+        sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        status_line = self.reader.readline().decode("latin-1").strip()
+        response_headers: dict[str, str] = {}
+        while (line := self.reader.readline().decode("latin-1").strip()):
+            name, _, value = line.partition(":")
+            response_headers[name.strip().lower()] = value.strip()
+        status = int(status_line.split(" ")[1]) if status_line.count(" ") else 0
+        call.http_status = status
+        if status != 101:
+            length = int(response_headers.get("content-length", "0") or 0)
+            body = self.reader.read(length).decode("utf-8", "replace") if length else ""
+            raise ProviderError(call.redact(f"HTTP {status}: {body[:ERROR_CHARS]}"), status)
+
+    def send_text(self, text: str) -> None:
+        payload = text.encode()
+        mask = os.urandom(4)
+        n = len(payload)
+        header = bytes([0x81]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack("!H", n) if n < 65536 else bytes([0x80 | 127]) + struct.pack("!Q", n))
+        self.sock.sendall(header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def _read_exact(self, n: int) -> bytes:
+        data = self.reader.read(n)
+        if data is None or len(data) < n:
+            raise ProviderError("connection closed")
+        return data
+
+    def recv_text(self) -> str | None:
+        """The next text message, or None after a close frame."""
+        message = b""
+        while True:
+            b0, b1 = self._read_exact(2)
+            n = b1 & 0x7F
+            if n == 126:
+                n = struct.unpack("!H", self._read_exact(2))[0]
+            elif n == 127:
+                n = struct.unpack("!Q", self._read_exact(8))[0]
+            payload = self._read_exact(n)
+            opcode = b0 & 0x0F
+            if opcode == 0x8:
+                return None
+            if opcode == 0x9:
+                mask = os.urandom(4)
+                self.sock.sendall(bytes([0x8A, 0x80 | len(payload)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+                continue
+            if opcode in (0x1, 0x0):
+                message += payload
+                if b0 & 0x80:
+                    return message.decode("utf-8")
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+NARILABS_CHUNK_BYTES = 32_000  # 1 s of 16 kHz s16le; ~43 KB base64, under the 128 KiB message cap
+
+
+def _narilabs(job: Job) -> str:
+    # https://docs.narilabs.com/transcribe-audio: realtime WebSocket only. The
+    # whole Recording is sent as fast as the socket takes it, then one manual
+    # commit; latency is commit -> final transcript, the same span production
+    # spends after key release (crates/voisu-cloud/src/narilabs.rs). A Recording
+    # over 36 s is cut by the server (`max_duration`); its items are joined in
+    # commit order.
+    with wave.open(io.BytesIO(job.audio)) as wav:
+        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (16000, 1, 2):
+            raise ProviderError("Nari Labs needs 16 kHz mono 16-bit audio")
+        pcm = wav.readframes(wav.getnframes())
+    ws = _WebSocket(job.url("/v1/realtime?intent=transcription"), {"Authorization": f"Bearer {job.key('NARILABS_API_KEY')}"}, job.call.timeout, job.call)
+    try:
+        session: dict[str, Any] = {"model": job.candidate.model, "language": job.language or None, "turn_detection": None}
+        ws.send_text(json.dumps({"type": "session.configure", "session": session}))
+        order: list[str] = []
+        finals: dict[str, str] = {}
+        final_item: str | None = None
+        committed = False
+        while True:
+            raw = ws.recv_text()
+            if raw is None:
+                raise ProviderError("connection closed before the final transcript")
+            event = json.loads(raw)
+            kind = event.get("type")
+            if kind == "error":
+                err = event.get("error") or {}
+                raise ProviderError(job.call.redact(f"{err.get('code')}: {str(err.get('message'))[:ERROR_CHARS]}"))
+            if kind == "session.configured" and not committed:
+                for start in range(0, len(pcm), NARILABS_CHUNK_BYTES):
+                    ws.send_text(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm[start:start + NARILABS_CHUNK_BYTES]).decode("ascii")}))
+                ws.send_text(json.dumps({"type": "input_audio_buffer.commit", "event_id": "bench_final"}))
+                committed = True
+                commit_started = time.monotonic()
+            elif kind == "input_audio_buffer.committed":
+                order.append(event["item_id"])
+                if event.get("client_event_id") == "bench_final":
+                    final_item = event["item_id"]
+            elif kind == "input_audio_buffer.commit_empty" and event.get("client_event_id") == "bench_final":
+                final_item = ""
+            elif kind == "transcript.completed":
+                finals[event["item_id"]] = event.get("transcript") or ""
+            if final_item is not None and all(item in finals for item in order):
+                job.call.latency_s += time.monotonic() - commit_started
+                return " ".join(finals[item].strip() for item in order if finals[item].strip())
+    except (OSError, ValueError) as exc:
+        raise ProviderError(job.call.redact(f"websocket failed: {exc}")) from exc
+    finally:
+        ws.close()
+
+
+
 _GROQ_URL, _DG_URL, _EL_URL = "https://api.groq.com/openai/v1", "https://api.deepgram.com", "https://api.elevenlabs.io"
 _AAI_URL, _CF_URL = "https://api.assemblyai.com", "https://api.cloudflare.com/client/v4"
 _CANDIDATE_LIST = (
@@ -262,6 +397,7 @@ _CANDIDATE_LIST = (
     Candidate("elevenlabs-scribe-v2", "elevenlabs", "scribe_v2", ("ELEVENLABS_API_KEY",), _EL_URL, _elevenlabs),
     Candidate("assemblyai-universal", "assemblyai", "universal-2", ("ASSEMBLYAI_API_KEY",), _AAI_URL, _assemblyai, mode="upload_poll"),
     Candidate("assemblyai-universal-3-5-pro", "assemblyai", "universal-3-5-pro", ("ASSEMBLYAI_API_KEY",), _AAI_URL, _assemblyai, mode="upload_poll"),
+    Candidate("narilabs-qwen3-asr", "narilabs", "qwen3-asr", ("NARILABS_API_KEY",), "wss://api.narilabs.com", _narilabs, mode="realtime_websocket", wav_only=True),
     Candidate("cloudflare-whisper-large-v3-turbo", "cloudflare", "whisper-large-v3-turbo", ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"), _CF_URL, _cloudflare, wav_only=True),
 )
 CANDIDATES: dict[str, Candidate] = {candidate.id: candidate for candidate in _CANDIDATE_LIST}
