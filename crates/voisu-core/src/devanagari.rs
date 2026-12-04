@@ -4,7 +4,8 @@
 //! Transliteration, not translation: every Devanagari word becomes one Latin
 //! word and everything outside the Devanagari block (Latin, digits, other
 //! scripts such as Urdu) passes through byte for byte. Rule-based and
-//! allocation-only; no dictionary beyond [`EXCEPTIONS`].
+//! allocation-only; the only dictionaries are [`EXCEPTIONS`] and the English
+//! loanwords in [`loanwords`].
 //!
 //! # Conventions
 //!
@@ -86,6 +87,8 @@ const LETTER_NAMES: &[(&str, char)] = &[
     ("ज़ेड", 'Z'),
     ("जेड", 'Z'),
 ];
+
+mod loanwords;
 
 const VIRAMA: char = '\u{094D}';
 const NUKTA: char = '\u{093C}';
@@ -192,6 +195,9 @@ fn romanize_word(word: &str) -> String {
     let word = normalize(word);
     if let Some((_, latin)) = EXCEPTIONS.iter().find(|(key, _)| *key == word) {
         return (*latin).to_owned();
+    }
+    if let Some(latin) = loanwords::loanword(&word) {
+        return latin;
     }
     if let Some(acronym) = letter_name_acronym(&word) {
         return acronym;
@@ -678,7 +684,7 @@ mod tests {
     fn nukta_conjuncts_and_vowel_glides() {
         assert_eq!(r("ज़रा"), "zara");
         assert_eq!(r("\u{095B}रा"), "zara");
-        assert_eq!(r("फ़ोन"), "fon");
+        assert_eq!(r("फ़र्क"), "fark");
         assert_eq!(r("लड़का"), "ladka");
         assert_eq!(r("ग़लत"), "ghalat");
         assert_eq!(r("क्या"), "kya");
@@ -710,6 +716,30 @@ mod tests {
         // Hindi words spelled like letter names are not acronyms.
         assert_eq!(r("बीवी"), "biwi");
         assert_eq!(r("सीटी"), "seeti");
+    }
+
+    #[test]
+    fn english_loanwords_keep_their_english_spelling() {
+        assert_eq!(r("फ़ाइल"), "file");
+        assert_eq!(r("फाइल"), "file");
+        assert_eq!(r("सर्वर"), "server");
+        assert_eq!(r("रीस्टार्ट"), "restart");
+        assert_eq!(r("कोड"), "code");
+        assert_eq!(r("मैसेज"), "message");
+        assert_eq!(r("मॉडल"), "model");
+        assert_eq!(r("मोडल"), "model");
+        assert_eq!(r("रिलीज"), "release");
+        // A `्स` plural adds `s` to the stem.
+        assert_eq!(r("क्लिप्स"), "clips");
+        assert_eq!(r("नोट्स"), "notes");
+        assert_eq!(r("सेटिंग्स"), "settings");
+        // A Hindi word that differs only by a nukta letter stays Hindi.
+        assert_eq!(r("मोड़"), "mod");
+        // In a sentence, around Hindi and Latin words.
+        assert_eq!(
+            r("सर्वर रीस्टार्ट कर दो, फिर logs चेक करना।"),
+            "server restart kar do, phir logs check karna."
+        );
     }
 
     #[test]
