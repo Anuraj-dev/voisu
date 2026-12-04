@@ -534,6 +534,7 @@ _CANDIDATE_LIST = (
     Candidate("narilabs-qwen3-asr", "narilabs", "qwen3-asr", ("NARILABS_API_KEY",), "wss://api.narilabs.com", _narilabs, mode="realtime_websocket", wav_only=True),
     Candidate("assemblyai-stt-3-7", "assemblyai", "assemblyai-stt-3-7", ("ASSEMBLYAI_API_KEY",), _AAI_URL, _assemblyai, mode="upload_poll"),
     Candidate("assemblyai-stt-3-7-realtime", "assemblyai_streaming", "assemblyai-stt-3-7-realtime", ("ASSEMBLYAI_API_KEY",), "wss://streaming.assemblyai.com", _assemblyai_streaming, mode="realtime_websocket", wav_only=True),
+    Candidate("assemblyai-universal-3-5-pro-realtime", "assemblyai_streaming", "universal-3-5-pro", ("ASSEMBLYAI_API_KEY",), "wss://streaming.assemblyai.com", _assemblyai_streaming, mode="realtime_websocket", wav_only=True),
     Candidate("cloudflare-whisper-large-v3-turbo", "cloudflare", "whisper-large-v3-turbo", ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"), _CF_URL, _cloudflare, wav_only=True),
 )
 CANDIDATES: dict[str, Candidate] = {candidate.id: candidate for candidate in _CANDIDATE_LIST}
