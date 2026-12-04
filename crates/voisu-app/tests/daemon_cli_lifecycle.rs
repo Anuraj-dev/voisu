@@ -13564,6 +13564,70 @@ fn narilabs_delivers_nothing_for_a_recording_without_speech() {
     daemon.assert_no_groq_or_deepgram_call("Nari Labs");
 }
 
+/// A provider running alone gets the single-provider fixes before
+/// formatting: Devanagari Hinglish is romanized and spelled digit strings
+/// become digits.
+#[test]
+fn narilabs_hinglish_is_romanized_and_spelled_digits_become_numbers() {
+    let narilabs_endpoint = spawn_mock_narilabs_at_free_port(
+        "restart कर दो, version zero point six three point zero पे one eight zero four एमबी है।",
+    );
+    let daemon = SingleProviderDaemon::start(
+        "transcriber = \"narilabs\"\n",
+        &speech_pw_record(),
+        &[
+            ("VOISU_NARILABS_API_KEY", "nari-secret"),
+            ("VOISU_NARILABS_TRANSCRIPTION_URL", &narilabs_endpoint.url),
+        ],
+    );
+    narilabs_endpoint.serve(daemon.markers());
+    let runtime = daemon.runtime.path();
+
+    assert!(voisu(runtime, "start").status.success());
+    wait_for_marker(daemon.markers(), "pw-record.ready");
+    let stopped = voisu(runtime, "stop");
+    assert!(stopped.status.success(), "{}", stderr(&stopped));
+    wait_for_marker(daemon.markers(), "narilabs.closed");
+
+    let expected = "Restart kar do, version 0.63.0 pe 1804 MB hai.";
+    assert_eq!(
+        fs::read_to_string(daemon.markers().join("clipboard")).unwrap(),
+        expected
+    );
+    let history = ipc_request(runtime, r#"{"version":1,"command":"history"}"#);
+    assert_eq!(
+        history["history"][0]["final_transcript"], expected,
+        "{history}"
+    );
+    daemon.assert_no_groq_or_deepgram_call("Nari Labs");
+}
+
+/// Groq and Deepgram output never gets the single-provider fixes.
+#[test]
+fn default_transcriber_keeps_devanagari_and_spelled_digits_as_heard() {
+    let runtime = TempDir::new().unwrap();
+    let source = "restart कर दो, one eight zero four एमबी है।";
+    let _daemon = Daemon::start_with_env(
+        runtime.path(),
+        &[
+            ("VOISU_TEST_DEEPGRAM_TRANSCRIPT", source),
+            ("VOISU_TEST_GROQ_TRANSCRIPT", source),
+        ],
+    );
+
+    assert!(voisu(runtime.path(), "start").status.success());
+    let stopped = ipc_request(runtime.path(), r#"{"version":1,"command":"stop"}"#);
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    let history = ipc_request(runtime.path(), r#"{"version":1,"command":"history"}"#);
+    let delivered = history["history"][0]["final_transcript"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{history}"));
+    assert!(
+        delivered.contains("कर दो, one eight zero four एमबी है"),
+        "{delivered:?}"
+    );
+}
+
 /// A loopback AssemblyAI streaming endpoint, served once its marker
 /// directory exists. It records the handshake, counts binary audio frames and
 /// records every text message; it begins the session at once and, on
