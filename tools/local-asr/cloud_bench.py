@@ -227,9 +227,13 @@ def _assemblyai(job: Job) -> str:
     # Upload, create, then poll; latency is the total of all steps.
     auth = {"Authorization": job.key("ASSEMBLYAI_API_KEY")}
     upload = job.call.json("POST", job.url("/v2/upload"), {**auth, "Content-Type": "application/octet-stream"}, job.audio)
-    request = {"audio_url": upload["upload_url"], "speech_models": [job.candidate.model]}
+    request: dict[str, Any] = {"audio_url": upload["upload_url"], "speech_models": [job.candidate.model]}
     if job.language:
         request["language_code"] = job.language
+    else:
+        request["language_detection"] = True
+    if terms := _keyterms():
+        request["keyterms_prompt"] = terms
     created = job.call.json("POST", job.url("/v2/transcript"), {**auth, "Content-Type": "application/json"}, json.dumps(request).encode())
     poll_url = job.url(f"/v2/transcript/{created['id']}")
     deadline = time.monotonic() + job.call.timeout * 10
@@ -291,10 +295,15 @@ class _WebSocket:
             raise ProviderError(call.redact(f"HTTP {status}: {body[:ERROR_CHARS]}"), status)
 
     def send_text(self, text: str) -> None:
-        payload = text.encode()
+        self._send_frame(0x1, text.encode())
+
+    def send_binary(self, payload: bytes) -> None:
+        self._send_frame(0x2, payload)
+
+    def _send_frame(self, opcode: int, payload: bytes) -> None:
         mask = os.urandom(4)
         n = len(payload)
-        header = bytes([0x81]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack("!H", n) if n < 65536 else bytes([0x80 | 127]) + struct.pack("!Q", n))
+        header = bytes([0x80 | opcode]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack("!H", n) if n < 65536 else bytes([0x80 | 127]) + struct.pack("!Q", n))
         self.sock.sendall(header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
 
     def _read_exact(self, n: int) -> bytes:
@@ -391,6 +400,75 @@ def _narilabs(job: Job) -> str:
 
 
 
+def _keyterms() -> list[str]:
+    """Comma-separated CLOUD_BENCH_KEYTERMS (production sends the user's dictionary)."""
+    return [t.strip() for t in os.environ.get("CLOUD_BENCH_KEYTERMS", "").split(",") if t.strip()]
+
+
+AAI_STREAM_CHUNK_BYTES = 3_200  # 100 ms of 16 kHz s16le, inside the documented 50-100 ms sweet spot
+
+
+def _assemblyai_streaming(job: Job) -> str:
+    # https://www.assemblyai.com/docs/streaming: v3 WebSocket, raw PCM binary
+    # frames. Audio is paced at real time, as a live Recording would arrive;
+    # latency is last chunk sent -> Termination (all final turns flushed), the
+    # span production would wait after key release.
+    with wave.open(io.BytesIO(job.audio)) as wav:
+        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (16000, 1, 2):
+            raise ProviderError("AssemblyAI streaming bench needs 16 kHz mono 16-bit audio")
+        pcm = wav.readframes(wav.getnframes())
+    params: dict[str, str] = {"sample_rate": "16000", "encoding": "pcm_s16le", "speech_model": job.candidate.model, "format_turns": "true"}
+    if terms := _keyterms():
+        params["keyterms_prompt"] = json.dumps(terms)
+    ws = _WebSocket(job.url("/v3/ws?" + urllib.parse.urlencode(params)), {"Authorization": job.key("ASSEMBLYAI_API_KEY")}, job.call.timeout, job.call)
+    finals: dict[int, str] = {}
+    try:
+        begin = json.loads(ws.recv_text() or "{}")
+        if begin.get("type") != "Begin":
+            raise ProviderError(job.call.redact(f"expected Begin, got {str(begin)[:ERROR_CHARS]}"))
+        sender_error: list[BaseException] = []
+
+        def send_audio() -> None:
+            try:
+                started = time.monotonic()
+                for i, start in enumerate(range(0, len(pcm), AAI_STREAM_CHUNK_BYTES)):
+                    delay = started + i * 0.1 - time.monotonic()
+                    if delay > 0:
+                        time.sleep(delay)
+                    ws.send_binary(pcm[start:start + AAI_STREAM_CHUNK_BYTES])
+                last_sent[0] = time.monotonic()
+                ws.send_text(json.dumps({"type": "Terminate"}))
+            except OSError as exc:
+                sender_error.append(exc)
+
+        last_sent: list[float] = [0.0]
+        sender = threading.Thread(target=send_audio, daemon=True)
+        sender.start()
+        while True:
+            raw = ws.recv_text()
+            if raw is None:
+                raise ProviderError("connection closed before Termination")
+            event = json.loads(raw)
+            kind = event.get("type")
+            if kind == "Error" or "error" in event:
+                raise ProviderError(job.call.redact(f"{event.get('error_code')}: {str(event.get('error'))[:ERROR_CHARS]}"))
+            if kind == "Turn" and event.get("end_of_turn"):
+                # With format_turns, an unformatted end-of-turn is followed by its formatted copy.
+                if event.get("turn_is_formatted") or event["turn_order"] not in finals:
+                    finals[event["turn_order"]] = event.get("transcript") or ""
+            elif kind == "Termination":
+                sender.join(timeout=5)
+                if sender_error:
+                    raise ProviderError(job.call.redact(f"send failed: {sender_error[0]}"))
+                job.call.latency_s += time.monotonic() - last_sent[0]
+                return " ".join(finals[k].strip() for k in sorted(finals) if finals[k].strip())
+    except (OSError, ValueError) as exc:
+        raise ProviderError(job.call.redact(f"websocket failed: {exc}")) from exc
+    finally:
+        ws.close()
+
+
+
 _GROQ_URL, _DG_URL, _EL_URL = "https://api.groq.com/openai/v1", "https://api.deepgram.com", "https://api.elevenlabs.io"
 _AAI_URL, _CF_URL = "https://api.assemblyai.com", "https://api.cloudflare.com/client/v4"
 _CANDIDATE_LIST = (
@@ -401,6 +479,8 @@ _CANDIDATE_LIST = (
     Candidate("assemblyai-universal", "assemblyai", "universal-2", ("ASSEMBLYAI_API_KEY",), _AAI_URL, _assemblyai, mode="upload_poll"),
     Candidate("assemblyai-universal-3-5-pro", "assemblyai", "universal-3-5-pro", ("ASSEMBLYAI_API_KEY",), _AAI_URL, _assemblyai, mode="upload_poll"),
     Candidate("narilabs-qwen3-asr", "narilabs", "qwen3-asr", ("NARILABS_API_KEY",), "wss://api.narilabs.com", _narilabs, mode="realtime_websocket", wav_only=True),
+    Candidate("assemblyai-stt-3-7", "assemblyai", "assemblyai-stt-3-7", ("ASSEMBLYAI_API_KEY",), _AAI_URL, _assemblyai, mode="upload_poll"),
+    Candidate("assemblyai-stt-3-7-realtime", "assemblyai_streaming", "assemblyai-stt-3-7-realtime", ("ASSEMBLYAI_API_KEY",), "wss://streaming.assemblyai.com", _assemblyai_streaming, mode="realtime_websocket", wav_only=True),
     Candidate("cloudflare-whisper-large-v3-turbo", "cloudflare", "whisper-large-v3-turbo", ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"), _CF_URL, _cloudflare, wav_only=True),
 )
 CANDIDATES: dict[str, Candidate] = {candidate.id: candidate for candidate in _CANDIDATE_LIST}
