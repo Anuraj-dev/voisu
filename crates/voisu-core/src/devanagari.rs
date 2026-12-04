@@ -53,6 +53,9 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     ("बीवी", "biwi"),
     ("बीबी", "bibi"),
     ("सीटी", "seeti"),
+    // Imperatives `piyo` (drink), `jiyo` (live): P O, G O.
+    ("पीओ", "piyo"),
+    ("जीओ", "jiyo"),
     // An English loan seen in real dictation whose spelling no rule recovers.
     ("चेंज", "change"),
 ];
@@ -208,24 +211,30 @@ fn romanize_word(word: &str) -> String {
 }
 
 /// `एमबी` → `MB`: the whole word splits into two or more letter names.
+/// Iterative, so a long word cannot exhaust the stack: `next[pos]` is the
+/// first letter name (in [`LETTER_NAMES`] order) that starts at `pos` and
+/// leaves a remainder that also splits, which is the split a depth-first
+/// search in that order would find.
 fn letter_name_acronym(word: &str) -> Option<String> {
-    fn split(rest: &str, out: &mut String) -> bool {
-        if rest.is_empty() {
-            return true;
-        }
-        for (name, letter) in LETTER_NAMES {
-            if let Some(tail) = rest.strip_prefix(name) {
-                out.push(*letter);
-                if split(tail, out) {
-                    return true;
-                }
-                out.pop();
-            }
-        }
-        false
+    let len = word.len();
+    let mut next: Vec<Option<(usize, char)>> = vec![None; len + 1];
+    let mut splits = vec![false; len + 1];
+    splits[len] = true;
+    for pos in (0..len).rev().filter(|&p| word.is_char_boundary(p)) {
+        next[pos] = LETTER_NAMES.iter().find_map(|(name, letter)| {
+            let end = pos + name.len();
+            (word[pos..].starts_with(name) && splits[end]).then_some((end, *letter))
+        });
+        splits[pos] = next[pos].is_some();
     }
     let mut out = String::new();
-    (split(word, &mut out) && out.chars().count() >= 2).then_some(out)
+    let mut pos = 0;
+    while pos < len {
+        let (end, letter) = next[pos]?;
+        out.push(letter);
+        pos = end;
+    }
+    (out.chars().count() >= 2).then_some(out)
 }
 
 // ─── Parsing ─────────────────────────────────────────────────────────────────
@@ -716,6 +725,10 @@ mod tests {
         // Hindi words spelled like letter names are not acronyms.
         assert_eq!(r("बीवी"), "biwi");
         assert_eq!(r("सीटी"), "seeti");
+        assert_eq!(r("पानी पीओ"), "pani piyo");
+        assert_eq!(r("जीओ"), "jiyo");
+        // A long run of letter names splits without recursion.
+        assert_eq!(r(&"एमबी".repeat(5_000)), "MB".repeat(5_000));
     }
 
     #[test]
