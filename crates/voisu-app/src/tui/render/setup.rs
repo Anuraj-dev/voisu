@@ -217,7 +217,7 @@ fn free_key_hint(provider: Provider) -> &'static str {
     match provider {
         Provider::Groq => "Free key: console.groq.com/keys",
         Provider::Deepgram => "Free key: console.deepgram.com",
-        Provider::Narilabs => "Key: narilabs.com",
+        Provider::Narilabs => "Key: app.narilabs.com/keys",
     }
 }
 
