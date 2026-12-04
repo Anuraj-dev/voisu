@@ -1212,7 +1212,7 @@ pub fn provider_free_tier_hint(provider: Provider) -> &'static str {
             "Groq's free tier covers ~2000 requests and 28,800 audio-seconds per day — ample for daily dictation; create a key at https://console.groq.com/keys"
         }
         Provider::Narilabs => {
-            "Nari Labs bills qwen3-asr at $0.06 per audio hour; create a key at https://narilabs.com"
+            "Nari Labs bills qwen3-asr at $0.06 per audio hour; create a key at https://app.narilabs.com/keys"
         }
     }
 }
