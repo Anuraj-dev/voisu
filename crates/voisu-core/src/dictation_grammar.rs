@@ -386,8 +386,9 @@ fn try_decimal_span(
 /// (`thirteen thirty pm`) and must stay spoken rather than become digits.
 fn is_time_marker_token(tok: &str) -> bool {
     let (core, _) = token_core(tok);
+    // Dotted markers (`p.m.`) keep their inner dot after `token_core`.
     matches!(
-        ascii_lower(core).as_str(),
+        ascii_lower(core).replace('.', "").as_str(),
         "am" | "pm" | "o'clock" | "oclock" | "o"
     )
 }
@@ -1646,6 +1647,9 @@ mod tests {
             "one two three hundred",
             "four eight six ten",
             "four three zero pm",
+            "four three zero p.m.",
+            "four three zero a.m. tomorrow",
+            "four three zero P.M.",
             "one, two, three",
             "the code is quote one two three unquote",
             "",
