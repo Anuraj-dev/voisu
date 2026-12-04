@@ -101,6 +101,10 @@ pub use prompt_rendering::{
 
 mod dictation_grammar;
 
+mod devanagari;
+mod single_provider_fixes;
+pub use single_provider_fixes::apply_single_provider_fixes;
+
 mod local_baseline;
 pub use local_baseline::{
     LOCAL_BASELINE_CONTRACT_ID, LocalBaseline, LocalBaselineOptions, LocalTiming, PauseBoundary,

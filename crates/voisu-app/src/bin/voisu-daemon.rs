@@ -2877,6 +2877,17 @@ async fn process_recording(
         evidence.reconciliation_requested = decision.reconciliation_requested;
         evidence.recovery_attempted = decision.recovery_attempted;
         evidence.confidence_arbitration = decision.confidence_arbitration;
+        // A provider running alone writes Hindi in Devanagari and digit
+        // strings as words. Fix both before local formatting, so its casing,
+        // punctuation and number grammar see Latin script and digits. Groq
+        // and Deepgram text is not touched.
+        let validated_text: std::borrow::Cow<'_, str> = if single_provider().is_some() {
+            std::borrow::Cow::Owned(voisu_core::apply_single_provider_fixes(
+                &decision.transcript.0,
+            ))
+        } else {
+            std::borrow::Cow::Borrowed(decision.transcript.0.as_str())
+        };
         let dictionary_refs: Vec<&str> = dictionary_terms.iter().map(String::as_str).collect();
         // Formatting uses the validated Transcript text, not a re-selected raw
         // source. Compose evidence still comes from sanitized provider sources.
@@ -2892,7 +2903,7 @@ async fn process_recording(
             correlation_id: correlation_id.clone(),
         };
         let delivery_outcome = if let Some(context) = dpr_context {
-            let selected_source = decision.transcript.0.as_str();
+            let selected_source = validated_text.as_ref();
             let protected_tokens = dpr_protected_tokens(selected_source, &dictionary_terms);
             let protected_token_refs: Vec<&str> =
                 protected_tokens.iter().map(String::as_str).collect();
@@ -2949,7 +2960,7 @@ async fn process_recording(
             };
             let transformed = final_transform_and_deliver(
                 FinalTransformInput {
-                    validated_transcript: &decision.transcript.0,
+                    validated_transcript: validated_text.as_ref(),
                     writing_mode,
                     languages: &languages,
                     grammar,
