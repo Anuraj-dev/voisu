@@ -2232,6 +2232,32 @@ fn narilabs_enabled() -> bool {
     *NARILABS.get_or_init(voisu_app::config::narilabs_enabled)
 }
 
+/// The Local speech check (Silero VAD) on a Cloud Recording. Groq and
+/// Deepgram have their own no-speech handling; a provider running alone does
+/// not: given room noise the capture's energy gate let through, Nari Labs
+/// reads its session prompt back as the transcript. A refusal ends the
+/// Recording the way a silent one always has.
+async fn heard_speech(audio: &CapturedAudio) -> bool {
+    let pcm = audio.pcm_s16le_mono_16khz().to_vec();
+    // A check that could not run never refuses the Recording.
+    let Ok(check) =
+        tokio::task::spawn_blocking(move || voisu_app::local_vad::check_speech(&pcm)).await
+    else {
+        return true;
+    };
+    eprintln!(
+        "Cloud speech check: {} (peak {:.3} over {} windows)",
+        if check.has_speech {
+            "speech"
+        } else {
+            "no speech"
+        },
+        check.peak_probability,
+        check.windows_scored,
+    );
+    check.has_speech
+}
+
 /// The Provider in the second slot: Nari Labs while `narilabs` is on, else Groq.
 fn second_provider() -> Provider {
     if narilabs_enabled() {
@@ -2725,6 +2751,13 @@ async fn process_recording(
                     );
                 }
             }
+        }
+        if asr_mode == AsrMode::Cloud && narilabs_enabled() && !heard_speech(&audio).await {
+            let _ = providers.abort().await;
+            return Err(BoundaryError::new(
+                BoundaryKind::SilentRecording,
+                "the speech check heard no speech",
+            ));
         }
         let english_eligible =
             languages.english_eligibility() == EnglishEligibilityOutcome::Eligible;

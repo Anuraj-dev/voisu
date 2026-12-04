@@ -31,6 +31,7 @@ mod cleanup;
 mod deepgram;
 mod groq;
 mod narilabs;
+mod prompt_echo;
 mod provider_http;
 mod reconcile;
 
