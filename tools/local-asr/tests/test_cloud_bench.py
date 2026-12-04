@@ -110,6 +110,95 @@ class FakeProvider:
         self.server.server_close()
 
 
+class FakeStreamingServer:
+    """Local WebSocket server for AssemblyAI v3 streaming. Each connection
+    pops the next behaviour from `sessions`: "refuse" sends the 1008
+    too-many-sessions error and closes; "turn" answers Begin, one formatted
+    turn, and Termination on Terminate. Records every client text message and
+    whether the client sent a close frame."""
+
+    def __init__(self, sessions: list[str]):
+        import socket as _socket
+
+        self.sessions = list(sessions)
+        self.log: list[dict] = []
+        self.listener = _socket.create_server(("127.0.0.1", 0))
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    @property
+    def url(self) -> str:
+        return f"ws://127.0.0.1:{self.listener.getsockname()[1]}"
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.listener.close()
+
+    @staticmethod
+    def _frame(opcode: int, payload: bytes) -> bytes:
+        import struct
+
+        n = len(payload)
+        head = bytes([0x80 | opcode]) + (bytes([n]) if n < 126 else bytes([126]) + struct.pack("!H", n))
+        return head + payload
+
+    @staticmethod
+    def _read_frame(reader) -> tuple[int, bytes]:
+        import struct
+
+        b0, b1 = reader.read(2)
+        n = b1 & 0x7F
+        if n == 126:
+            n = struct.unpack("!H", reader.read(2))[0]
+        elif n == 127:
+            n = struct.unpack("!Q", reader.read(8))[0]
+        mask = reader.read(4)
+        data = reader.read(n)
+        return b0 & 0x0F, bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+    def _serve(self):
+        import base64
+        import hashlib
+
+        while self.sessions:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            behaviour = self.sessions.pop(0)
+            entry = {"behaviour": behaviour, "texts": [], "client_closed": False}
+            self.log.append(entry)
+            reader = conn.makefile("rb")
+            key = ""
+            while (line := reader.readline().decode().strip()):
+                if line.lower().startswith("sec-websocket-key:"):
+                    key = line.split(":", 1)[1].strip()
+            accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            conn.sendall(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+            if behaviour == "refuse":
+                conn.sendall(self._frame(0x1, json.dumps({"type": "Error", "error_code": 1008, "error": "Unauthorized Connection: Too many concurrent sessions"}).encode()))
+            else:
+                conn.sendall(self._frame(0x1, json.dumps({"type": "Begin", "id": "s"}).encode()))
+            try:
+                while True:
+                    opcode, data = self._read_frame(reader)
+                    if opcode == 0x8:
+                        entry["client_closed"] = True
+                        conn.sendall(self._frame(0x8, data))
+                        break
+                    if opcode == 0x1:
+                        message = json.loads(data)
+                        entry["texts"].append(message)
+                        if message.get("type") == "Terminate" and behaviour == "turn":
+                            conn.sendall(self._frame(0x1, json.dumps({"type": "Turn", "turn_order": 0, "end_of_turn": True, "turn_is_formatted": True, "transcript": "Ship the release."}).encode()))
+                            conn.sendall(self._frame(0x1, json.dumps({"type": "Termination"}).encode()))
+            except (OSError, ValueError):
+                pass
+            conn.close()
+
+
 def run_cli(*args: str) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -317,6 +406,22 @@ class TranscribeTests(unittest.TestCase):
             self.assertIsInstance(body["audio"], str)
             self.assertEqual(body["language"], "en")
         self.assertEqual(self.rows()[0]["text"], "cf text")
+
+    def test_assemblyai_streaming_retries_a_refused_session_and_ends_every_session(self):
+        with FakeStreamingServer(["refuse", "turn"]) as fake:
+            waits = []
+            with mock.patch.object(cloud_bench, "_sleep", waits.append), mock.patch.dict(os.environ, {"CLOUD_BENCH_ASSEMBLYAI_STREAMING_URL": fake.url}):
+                code, _, err = run_cli("transcribe", "--corpus", self.corpus_path, "--candidate", "assemblyai-stt-3-7-realtime", "--output", str(self.run_path), "--upload-format", "wav", "--language", "english")
+            self.assertEqual(code, 0, err)
+        row = self.rows()[0]
+        self.assertEqual((row["status"], row["text"], row["retries"]), ("ok", "Ship the release.", 1))
+        self.assertEqual(waits, [2.0])
+        refused, served = fake.log
+        # The refused session is closed with a handshake; the served one ends
+        # with Terminate, then a handshake.
+        self.assertTrue(refused["client_closed"])
+        self.assertEqual([m["type"] for m in served["texts"]], ["Terminate"])
+        self.assertTrue(served["client_closed"])
 
     def test_assemblyai_upload_create_poll(self):
         with FakeProvider() as fake:
