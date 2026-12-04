@@ -318,6 +318,7 @@ fn load_primary(provider: Provider) -> LoadPrimary {
                 Provider::Groq => "VOISU_TEST_STORED_GROQ_CREDENTIAL",
                 Provider::Deepgram => "VOISU_TEST_STORED_DEEPGRAM_CREDENTIAL",
                 Provider::Narilabs => "VOISU_TEST_STORED_NARILABS_CREDENTIAL",
+                Provider::AssemblyAi => "VOISU_TEST_STORED_ASSEMBLYAI_CREDENTIAL",
             };
             return match std::env::var(name)
                 .ok()

@@ -20,12 +20,13 @@ commands:
   history [--json|--verbose]    list recent Recordings
   export <recording-id>         print one Recording's details for a bug report
   doctor [--verbose|-v]         check that everything works
-  key set <groq|deepgram|narilabs>
+  key set <groq|deepgram|narilabs|assemblyai>
                                 save a key (reads it from standard input)
-  key check <groq|deepgram|narilabs>
+  key check <groq|deepgram|narilabs|assemblyai>
                                 check that a saved key works
   deepgram <on|off>             use Deepgram alongside Groq
-  narilabs [on|off]             for testing: Nari Labs alone, no Groq or Deepgram
+  transcriber [default|narilabs|assemblyai]
+                                Groq and Deepgram, or for testing one provider alone
   engine <local|cloud>          transcribe on this computer or online
   delivery [paste|copy]         paste the text for you, or only copy it
   writing [clean|exact]         fix grammar and misheard words, or keep your words as spoken

@@ -41,6 +41,7 @@ pub fn provider_name(provider: Provider) -> &'static str {
         Provider::Groq => "Groq",
         Provider::Deepgram => "Deepgram",
         Provider::Narilabs => "Nari Labs",
+        Provider::AssemblyAi => "AssemblyAI",
     }
 }
 

@@ -210,6 +210,7 @@ fn key_label(provider: Provider) -> &'static str {
         Provider::Groq => SettingsRow::GroqKey.label(),
         Provider::Deepgram => SettingsRow::DeepgramKey.label(),
         Provider::Narilabs => SettingsRow::NarilabsKey.label(),
+        Provider::AssemblyAi => SettingsRow::AssemblyAiKey.label(),
     }
 }
 
@@ -218,6 +219,7 @@ fn free_key_hint(provider: Provider) -> &'static str {
         Provider::Groq => "Free key: console.groq.com/keys",
         Provider::Deepgram => "Free key: console.deepgram.com",
         Provider::Narilabs => "Key: app.narilabs.com/keys",
+        Provider::AssemblyAi => "Key: assemblyai.com/dashboard/api-keys",
     }
 }
 
