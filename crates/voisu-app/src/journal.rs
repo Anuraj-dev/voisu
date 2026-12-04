@@ -182,6 +182,7 @@ fn provider_key(provider: Provider) -> &'static str {
         Provider::Deepgram => "deepgram",
         Provider::Groq => "groq",
         Provider::Narilabs => "narilabs",
+        Provider::AssemblyAi => "assemblyai",
     }
 }
 

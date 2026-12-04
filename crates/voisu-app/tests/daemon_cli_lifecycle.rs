@@ -13468,6 +13468,7 @@ cat > "$dir/clipboard"
     }
 }
 
+/// The legacy `narilabs = "on"` (no `transcriber` key) still selects Nari Labs.
 #[test]
 fn narilabs_on_transcribes_alone_with_no_groq_or_deepgram_key_and_no_groq_call() {
     let narilabs_endpoint = spawn_mock_narilabs_at_free_port("hello from Nari Labs");
@@ -13535,7 +13536,7 @@ fn narilabs_on_transcribes_alone_with_no_groq_or_deepgram_key_and_no_groq_call()
 fn narilabs_delivers_nothing_for_a_recording_without_speech() {
     let narilabs_endpoint = spawn_mock_narilabs_at_free_port("words invented from a tone");
     let daemon = SingleProviderDaemon::start(
-        "narilabs = \"on\"\n",
+        "transcriber = \"narilabs\"\n",
         TONE_PW_RECORD,
         &[
             ("VOISU_NARILABS_API_KEY", "nari-secret"),
@@ -13563,38 +13564,227 @@ fn narilabs_delivers_nothing_for_a_recording_without_speech() {
     daemon.assert_no_groq_or_deepgram_call("Nari Labs");
 }
 
+/// A loopback AssemblyAI streaming endpoint, served once its marker
+/// directory exists. It records the handshake, counts binary audio frames and
+/// records every text message; it begins the session at once and, on
+/// `Terminate`, sends one partial and an unformatted then formatted final
+/// turn of `transcript`, then `Termination`.
+#[allow(clippy::result_large_err)]
+fn serve_mock_assemblyai(listener: TcpListener, markers: &Path, transcript: &'static str) {
+    let markers = markers.to_path_buf();
+    thread::spawn(move || {
+        for connection in listener.incoming() {
+            let Ok(connection) = connection else { break };
+            let markers = markers.clone();
+            thread::spawn(move || {
+                use tungstenite::Message;
+                use tungstenite::handshake::server::{
+                    Request as WsRequest, Response as WsResponse,
+                };
+
+                let mut authorization = String::new();
+                let mut query = String::new();
+                let accepted = tungstenite::accept_hdr(
+                    connection,
+                    |request: &WsRequest, response: WsResponse| {
+                        authorization = request
+                            .headers()
+                            .get("authorization")
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or_default()
+                            .to_owned();
+                        query = request.uri().query().unwrap_or_default().to_owned();
+                        Ok(response)
+                    },
+                );
+                let Ok(mut socket) = accepted else { return };
+                fs::write(markers.join("assemblyai.authorization"), &authorization).unwrap();
+                fs::write(markers.join("assemblyai.query"), &query).unwrap();
+                let send = |socket: &mut tungstenite::WebSocket<std::net::TcpStream>,
+                            value: Value| {
+                    socket.send(Message::Text(value.to_string())).unwrap();
+                };
+                send(
+                    &mut socket,
+                    serde_json::json!({
+                        "type": "Begin",
+                        "id": "session-1",
+                        "expires_at": 1_700_000_000,
+                        "configuration": {"model": "assemblyai-stt-3-7-realtime"},
+                    }),
+                );
+                let (mut frames, mut texts) = (0_usize, Vec::new());
+                loop {
+                    match socket.read() {
+                        Ok(Message::Binary(_)) => frames += 1,
+                        Ok(Message::Text(text)) => {
+                            let kind = serde_json::from_str::<Value>(&text).unwrap()["type"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned();
+                            texts.push(kind.clone());
+                            if kind == "Terminate" {
+                                for (text, end_of_turn, formatted) in [
+                                    (transcript, false, false),
+                                    (transcript, true, false),
+                                    (transcript, true, true),
+                                ] {
+                                    let text = if formatted {
+                                        format!("{}.", capitalized(transcript))
+                                    } else {
+                                        text.to_owned()
+                                    };
+                                    send(
+                                        &mut socket,
+                                        serde_json::json!({
+                                            "type": "Turn",
+                                            "turn_order": 0,
+                                            "transcript": text,
+                                            "end_of_turn": end_of_turn,
+                                            "turn_is_formatted": formatted,
+                                            "words": [],
+                                        }),
+                                    );
+                                }
+                                send(
+                                    &mut socket,
+                                    serde_json::json!({
+                                        "type": "Termination",
+                                        "audio_duration_seconds": 3,
+                                        "session_duration_seconds": 4,
+                                    }),
+                                );
+                            }
+                        }
+                        Ok(Message::Close(_)) => {
+                            fs::write(markers.join("assemblyai.client_closed"), "").unwrap();
+                            // Answer the close to complete the handshake.
+                            while socket.read().is_ok() {}
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+                fs::write(markers.join("assemblyai.frames"), frames.to_string()).unwrap();
+                fs::write(markers.join("assemblyai.texts"), texts.join(",")).unwrap();
+                fs::write(markers.join("assemblyai.closed"), "").unwrap();
+            });
+        }
+    });
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 #[test]
-fn doctor_skips_groq_and_deepgram_and_checks_the_nari_labs_key_while_it_is_on() {
-    let runtime = TempDir::new().unwrap();
-    let config_home = TempDir::new().unwrap();
-    fs::create_dir_all(config_home.path().join("voisu")).unwrap();
-    fs::write(
-        config_home.path().join("voisu").join("config.toml"),
-        "narilabs = \"on\"\n",
-    )
-    .unwrap();
-    let _daemon = Daemon::start(runtime.path());
-    let doctor = voisu_isolated(
-        runtime.path(),
-        config_home.path(),
-        &["doctor"],
+fn assemblyai_transcribes_alone_with_no_groq_or_deepgram_key_and_no_groq_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("ws://{}/v3/ws", listener.local_addr().unwrap());
+    let daemon = SingleProviderDaemon::start(
+        "transcriber = \"assemblyai\"\n",
+        &speech_pw_record(),
         &[
-            ("VOISU_TEST_READINESS", "pass"),
-            ("VOISU_TEST_SECRET_STORE", "available"),
-            ("VOISU_TEST_STORED_NARILABS_CREDENTIAL", "nari-key"),
-            ("VOISU_TEST_AUTH_NARILABS", "authorized"),
+            ("VOISU_ASSEMBLYAI_API_KEY", "aai-secret"),
+            ("VOISU_ASSEMBLYAI_STREAMING_URL", &url),
         ],
     );
+    serve_mock_assemblyai(listener, daemon.markers(), "hello from AssemblyAI");
+    let runtime = daemon.runtime.path();
 
-    assert!(doctor.status.success(), "{}", stderr(&doctor));
-    let output = stdout(&doctor);
-    assert!(
-        output.ends_with(&format!(
-            "{}{}{}",
-            doctor_line("Deepgram key", "not used", "OFF"),
-            doctor_line("Groq key", "not used", "OFF"),
-            doctor_line("Nari Labs key", "valid", "PASS"),
-        )),
-        "{output}"
+    let started = voisu(runtime, "start");
+    assert!(started.status.success(), "{}", stderr(&started));
+    wait_for_marker(daemon.markers(), "pw-record.ready");
+    let stopped = voisu(runtime, "stop");
+    assert!(stopped.status.success(), "{}", stderr(&stopped));
+    wait_for_marker(daemon.markers(), "assemblyai.closed");
+
+    assert_eq!(
+        fs::read_to_string(daemon.markers().join("clipboard")).unwrap(),
+        "Hello from AssemblyAI."
     );
+    let history = ipc_request(runtime, r#"{"version":1,"command":"history"}"#);
+    assert_eq!(
+        history["history"][0]["selection"], "source_assemblyai",
+        "{history}"
+    );
+    // The raw key, no `Bearer`.
+    assert_eq!(
+        fs::read_to_string(daemon.markers().join("assemblyai.authorization")).unwrap(),
+        "aai-secret"
+    );
+    let query = fs::read_to_string(daemon.markers().join("assemblyai.query")).unwrap();
+    for pair in [
+        "sample_rate=16000",
+        "encoding=pcm_s16le",
+        "speech_model=assemblyai-stt-3-7-realtime",
+        "format_turns=true",
+    ] {
+        assert!(query.split('&').any(|part| part == pair), "{query}");
+    }
+    assert!(
+        fs::read_to_string(daemon.markers().join("assemblyai.frames"))
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+            >= 1
+    );
+    // The session ended with ForceEndpoint and Terminate, then a clean close.
+    assert_eq!(
+        fs::read_to_string(daemon.markers().join("assemblyai.texts")).unwrap(),
+        "ForceEndpoint,Terminate"
+    );
+    assert!(daemon.markers().join("assemblyai.client_closed").exists());
+    daemon.assert_no_groq_or_deepgram_call("AssemblyAI");
+}
+
+#[test]
+fn doctor_skips_groq_and_deepgram_and_checks_only_the_single_transcribers_key() {
+    let runtime = TempDir::new().unwrap();
+    let _daemon = Daemon::start(runtime.path());
+    for (config, stored, auth, label) in [
+        (
+            "transcriber = \"narilabs\"\n",
+            "VOISU_TEST_STORED_NARILABS_CREDENTIAL",
+            "VOISU_TEST_AUTH_NARILABS",
+            "Nari Labs key",
+        ),
+        (
+            "transcriber = \"assemblyai\"\n",
+            "VOISU_TEST_STORED_ASSEMBLYAI_CREDENTIAL",
+            "VOISU_TEST_AUTH_ASSEMBLYAI",
+            "AssemblyAI key",
+        ),
+    ] {
+        let config_home = TempDir::new().unwrap();
+        fs::create_dir_all(config_home.path().join("voisu")).unwrap();
+        fs::write(config_home.path().join("voisu").join("config.toml"), config).unwrap();
+        let doctor = voisu_isolated(
+            runtime.path(),
+            config_home.path(),
+            &["doctor"],
+            &[
+                ("VOISU_TEST_READINESS", "pass"),
+                ("VOISU_TEST_SECRET_STORE", "available"),
+                (stored, "single-key"),
+                (auth, "authorized"),
+            ],
+        );
+
+        assert!(doctor.status.success(), "{}", stderr(&doctor));
+        let output = stdout(&doctor);
+        assert!(
+            output.ends_with(&format!(
+                "{}{}{}",
+                doctor_line("Deepgram key", "not used", "OFF"),
+                doctor_line("Groq key", "not used", "OFF"),
+                doctor_line(label, "valid", "PASS"),
+            )),
+            "{output}"
+        );
+    }
 }

@@ -510,10 +510,6 @@ pub enum Switch {
     /// `star_prompt`: the one-time GitHub star prompt. Off hides both the
     /// notification and the TUI Home line.
     StarPrompt,
-    /// `narilabs`: transcribe cloud Recordings with Nari Labs alone, with no
-    /// Groq, Deepgram, or Intent Reconstruction call. Off by default; for
-    /// testing. The daemon reads it once at start.
-    Narilabs,
 }
 
 impl Switch {
@@ -521,26 +517,6 @@ impl Switch {
         match self {
             Switch::UpdateCheck => "update_check",
             Switch::StarPrompt => "star_prompt",
-            Switch::Narilabs => "narilabs",
-        }
-    }
-
-    /// The value when the key is absent or there is no config file.
-    fn when_missing(self) -> bool {
-        match self {
-            Switch::UpdateCheck | Switch::StarPrompt => true,
-            Switch::Narilabs => false,
-        }
-    }
-
-    /// The comment written above the key, if any. A rewrite replaces it, so
-    /// it never accumulates.
-    fn comment(self) -> Option<&'static str> {
-        match self {
-            Switch::UpdateCheck | Switch::StarPrompt => None,
-            Switch::Narilabs => Some(
-                "# Nari Labs alone (testing): no Groq, Deepgram, or Intent Reconstruction. `voisu narilabs on|off`; restart Voisu to apply.",
-            ),
         }
     }
 
@@ -551,14 +527,136 @@ impl Switch {
         match self {
             Switch::UpdateCheck => false,
             Switch::StarPrompt => true,
-            Switch::Narilabs => false,
         }
     }
 }
 
-/// Whether Nari Labs replaces Groq and Deepgram for cloud Recordings.
-pub fn narilabs_enabled() -> bool {
-    switch(Switch::Narilabs)
+/// `transcriber`: which cloud transcript Provider runs. The daemon reads it
+/// once at start.
+const TRANSCRIBER_KEY: &str = "transcriber";
+const TRANSCRIBER_COMMENT: &str = "# Cloud transcriber: default (Groq and Deepgram), or narilabs or assemblyai alone for testing, with no Groq, Deepgram, or Intent Reconstruction. `voisu transcriber`; restart Voisu to apply.";
+/// The earlier on/off setting that `transcriber = "narilabs"` replaced. It is
+/// still read while `transcriber` is unset, and removed when it is written.
+const LEGACY_NARILABS_KEY: &str = "narilabs";
+const LEGACY_NARILABS_COMMENT: &str = "# Nari Labs alone (testing): no Groq, Deepgram, or Intent Reconstruction. `voisu narilabs on|off`; restart Voisu to apply.";
+
+/// Which cloud transcript Provider runs. `Default` is Groq and Deepgram with
+/// reconciliation and Intent Reconstruction. The others are opt-in test
+/// providers that run alone: no Groq, Deepgram, or Intent Reconstruction
+/// call, and no Groq or Deepgram key needed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Transcriber {
+    #[default]
+    Default,
+    Narilabs,
+    AssemblyAi,
+}
+
+impl Transcriber {
+    pub const ALL: [Self; 3] = [Self::Default, Self::Narilabs, Self::AssemblyAi];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Narilabs => "narilabs",
+            Self::AssemblyAi => "assemblyai",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Narilabs => "Nari Labs",
+            Self::AssemblyAi => "AssemblyAI",
+        }
+    }
+
+    /// Reads a stored or typed value, in any letter case.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|transcriber| value.trim().eq_ignore_ascii_case(transcriber.as_str()))
+    }
+
+    /// The Provider that runs alone, or `None` for Groq and Deepgram.
+    pub fn single_provider(self) -> Option<voisu_core::Provider> {
+        match self {
+            Self::Default => None,
+            Self::Narilabs => Some(voisu_core::Provider::Narilabs),
+            Self::AssemblyAi => Some(voisu_core::Provider::AssemblyAi),
+        }
+    }
+}
+
+pub fn transcriber() -> Transcriber {
+    transcriber_at(&config_path())
+}
+
+/// The configured transcriber. A value Voisu cannot read, or no config, is
+/// `Default`. Without `transcriber`, a legacy `narilabs = "on"` (or `true`)
+/// still means Nari Labs.
+pub(crate) fn transcriber_at(path: &Path) -> Transcriber {
+    if let Some(value) = raw_root_string_at(path, TRANSCRIBER_KEY) {
+        return Transcriber::parse(&value).unwrap_or_default();
+    }
+    match std::fs::read_to_string(path) {
+        Ok(contents) if parse_switch(&contents, LEGACY_NARILABS_KEY) == Some(true) => {
+            Transcriber::Narilabs
+        }
+        _ => Transcriber::Default,
+    }
+}
+
+pub fn set_transcriber(transcriber: Transcriber) -> Result<PathBuf, String> {
+    set_transcriber_at(&config_path(), transcriber)
+}
+
+/// Writes `transcriber = "..."` with its comment, removing the legacy
+/// `narilabs` line and its comment. Every other line is kept.
+pub(crate) fn set_transcriber_at(path: &Path, transcriber: Transcriber) -> Result<PathBuf, String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("config path has no parent: {}", path.display()))?;
+    let _lock = ConfigLock::acquire(path)?;
+    let existing = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            return Err(format!(
+                "cannot read existing config {} before writing: {error}",
+                path.display()
+            ));
+        }
+    };
+    let mut in_root = true;
+    let kept: Vec<&str> = existing
+        .lines()
+        .filter(|line| {
+            let trimmed = strip_comment(line).trim();
+            in_root &= !trimmed.starts_with('[');
+            !(in_root
+                && (line.trim() == LEGACY_NARILABS_COMMENT
+                    || trimmed
+                        .split_once('=')
+                        .is_some_and(|(name, _)| names_key(name, LEGACY_NARILABS_KEY))))
+        })
+        .collect();
+    let existing = if kept.is_empty() {
+        String::new()
+    } else {
+        kept.join("\n") + "\n"
+    };
+    write_atomic(
+        path,
+        parent,
+        &merge_root_value_with_comment(
+            &existing,
+            TRANSCRIBER_KEY,
+            &format!("\"{}\"", transcriber.as_str()),
+            Some(TRANSCRIBER_COMMENT),
+        ),
+    )?;
+    Ok(path.to_path_buf())
 }
 
 /// Whether `switch` is on in the user's config.
@@ -576,9 +674,9 @@ pub(crate) fn switch_at(path: &Path, switch: Switch) -> bool {
         Ok(contents) => match parse_switch(&contents, switch.key()) {
             Some(on) => on,
             None if has_root_key(&contents, switch.key()) => switch.when_unclear(),
-            None => switch.when_missing(),
+            None => true,
         },
-        Err(error) if error.kind() == ErrorKind::NotFound => switch.when_missing(),
+        Err(error) if error.kind() == ErrorKind::NotFound => true,
         Err(_) => switch.when_unclear(),
     }
 }
@@ -1065,7 +1163,7 @@ pub(crate) fn set_switch_at(path: &Path, switch: Switch, on: bool) -> Result<Pat
             ));
         }
     };
-    write_atomic(path, parent, &merge_switch(&existing, switch, on))?;
+    write_atomic(path, parent, &merge_switch(&existing, switch.key(), on))?;
     Ok(path.to_path_buf())
 }
 
@@ -1098,13 +1196,8 @@ fn parse_switch(contents: &str, key: &str) -> Option<bool> {
 
 /// `existing` with the root `key` replaced by one `key = "on|off"` line at the
 /// end of the root table. Every other line is kept as it was.
-fn merge_switch(existing: &str, switch: Switch, on: bool) -> String {
-    merge_root_value_with_comment(
-        existing,
-        switch.key(),
-        if on { "\"on\"" } else { "\"off\"" },
-        switch.comment(),
-    )
+fn merge_switch(existing: &str, key: &str, on: bool) -> String {
+    merge_root_value(existing, key, if on { "\"on\"" } else { "\"off\"" })
 }
 
 /// `existing` with the root `key` replaced by one `key = value` line at the
@@ -2909,36 +3002,57 @@ other_key = 5
     }
 
     #[test]
-    fn narilabs_is_off_unless_set_on_and_its_comment_is_written_once() {
+    fn transcriber_defaults_reads_legacy_narilabs_and_replaces_it_when_written() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("voisu").join("config.toml");
-        // No file, then a file without the key: off.
-        assert!(!switch_at(&path, Switch::Narilabs));
+        // No file, then a file without the key: default.
+        assert_eq!(transcriber_at(&path), Transcriber::Default);
         write_tone(&path, Tone::Informal).unwrap();
-        assert!(!switch_at(&path, Switch::Narilabs));
-        // A value Voisu cannot read keeps it off too.
-        let unclear = dir.path().join("unclear.toml");
-        std::fs::write(&unclear, "narilabs = \"maybe\"\n").unwrap();
-        assert!(!switch_at(&unclear, Switch::Narilabs));
+        assert_eq!(transcriber_at(&path), Transcriber::Default);
 
-        set_switch_at(&path, Switch::Narilabs, true).unwrap();
-        assert!(switch_at(&path, Switch::Narilabs));
-        set_switch_at(&path, Switch::Narilabs, false).unwrap();
-        set_switch_at(&path, Switch::Narilabs, true).unwrap();
-        assert!(switch_at(&path, Switch::Narilabs));
+        let other = dir.path().join("other.toml");
+        for (contents, expected) in [
+            ("transcriber = \"maybe\"\n", Transcriber::Default),
+            ("transcriber = 'AssemblyAI'\n", Transcriber::AssemblyAi),
+            // The legacy on/off setting, in each spelling Voisu wrote or read.
+            ("narilabs = \"on\"\n", Transcriber::Narilabs),
+            ("narilabs = true\n", Transcriber::Narilabs),
+            ("narilabs = \"off\"\n", Transcriber::Default),
+            ("narilabs = \"maybe\"\n", Transcriber::Default),
+            // `transcriber` wins over the legacy key.
+            (
+                "narilabs = \"on\"\ntranscriber = \"default\"\n",
+                Transcriber::Default,
+            ),
+            (
+                "[other]\ntranscriber = \"narilabs\"\n",
+                Transcriber::Default,
+            ),
+        ] {
+            std::fs::write(&other, contents).unwrap();
+            assert_eq!(transcriber_at(&other), expected, "{contents}");
+        }
+
+        // Writing migrates a legacy config: the old line and comment go.
+        let legacy = format!(
+            "tone = \"informal\"\n{LEGACY_NARILABS_COMMENT}\nnarilabs = \"on\"\n\n[local]\nnarilabs = 1\n"
+        );
+        std::fs::write(&path, legacy).unwrap();
+        assert_eq!(transcriber_at(&path), Transcriber::Narilabs);
+        set_transcriber_at(&path, Transcriber::AssemblyAi).unwrap();
+        set_transcriber_at(&path, Transcriber::Narilabs).unwrap();
+        assert_eq!(transcriber_at(&path), Transcriber::Narilabs);
         assert_eq!(read_tone(&path), Some(Tone::Informal));
         let contents = std::fs::read_to_string(&path).unwrap();
-        let comment = Switch::Narilabs.comment().unwrap();
-        assert_eq!(contents.matches(comment).count(), 1, "{contents}");
-        assert!(
-            contents.contains(&format!("{comment}\nnarilabs = \"on\"\n")),
-            "{contents}"
+        assert_eq!(
+            contents,
+            format!(
+                "tone = \"informal\"\n{TRANSCRIBER_COMMENT}\ntranscriber = \"narilabs\"\n\n[local]\nnarilabs = 1\n"
+            )
         );
-        assert_eq!(contents.matches("narilabs =").count(), 1, "{contents}");
-
-        set_switch_at(&path, Switch::Narilabs, false).unwrap();
-        assert!(!switch_at(&path, Switch::Narilabs));
-        // Turning it on never touches the other switches.
+        set_transcriber_at(&path, Transcriber::Default).unwrap();
+        assert_eq!(transcriber_at(&path), Transcriber::Default);
+        // It never touches the switches.
         assert!(switch_at(&path, Switch::UpdateCheck));
         assert!(switch_at(&path, Switch::StarPrompt));
     }

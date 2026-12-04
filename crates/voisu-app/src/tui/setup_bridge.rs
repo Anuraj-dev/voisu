@@ -982,8 +982,8 @@ fn run_keys(
     }
 }
 
-/// Setup asks for the Groq and Deepgram keys only; the Nari Labs key is
-/// entered from Settings.
+/// Setup asks for the Groq and Deepgram keys only; the Nari Labs and
+/// AssemblyAI keys are entered from Settings.
 fn slot_for<'a>(
     provider: Provider,
     groq: &'a mut KeySlot,
@@ -992,7 +992,7 @@ fn slot_for<'a>(
     match provider {
         Provider::Groq => Some(groq),
         Provider::Deepgram => Some(deepgram),
-        Provider::Narilabs => None,
+        Provider::Narilabs | Provider::AssemblyAi => None,
     }
 }
 

@@ -620,26 +620,26 @@ fn overlay_readiness_row() -> DoctorRow {
 /// Live per-provider key round trips as structured rows. A wrong key (401/403)
 /// is a hard failure naming the fix; a missing key, quota, throttle, or
 /// unreachable provider is a warning, since none of those is a definitively bad
-/// key; a disabled provider is skipped. With `narilabs` on, Nari Labs
-/// transcribes alone, so the Deepgram and Groq rows are skipped unprobed and
-/// only the Nari Labs key is checked.
+/// key; a disabled provider is skipped. With a non-default transcriber, that
+/// Provider transcribes alone, so the Deepgram and Groq rows are skipped
+/// unprobed and only its key is checked.
 fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
     let mut rows = Vec::new();
-    let narilabs = crate::config::narilabs_enabled();
+    let single = crate::config::transcriber().single_provider();
     let deepgram_enabled = crate::config::deepgram_enabled();
-    let providers: &[Provider] = if narilabs {
-        rows.extend(narilabs_skipped_key_rows());
-        &[Provider::Narilabs]
-    } else {
-        &[Provider::Deepgram, Provider::Groq]
+    let providers = match single {
+        Some(provider) => {
+            rows.extend(single_provider_skipped_key_rows(provider));
+            vec![provider]
+        }
+        None => vec![Provider::Deepgram, Provider::Groq],
     };
-    for &provider in providers {
+    for provider in providers {
         let label = format!("{} key", provider.cli_label());
         // `voisu setup` stores only the Groq and Deepgram keys.
-        let store_key = if provider == Provider::Narilabs {
-            "run `voisu key set narilabs`"
-        } else {
-            "run `voisu setup`"
+        let store_key = match provider {
+            Provider::Groq | Provider::Deepgram => "run `voisu setup`".to_owned(),
+            _ => format!("run `voisu key set {}`", provider.secret_service_value()),
         };
         if provider == Provider::Deepgram && !deepgram_enabled {
             rows.push(
@@ -679,8 +679,8 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
                 match status {
                     ProviderKeyStatus::InvalidKey => {
                         detail = format!("{detail}; {}", provider_free_tier_hint(provider));
-                        row = row.action(store_key);
-                        if provider != Provider::Narilabs {
+                        row = row.action(store_key.clone());
+                        if matches!(provider, Provider::Groq | Provider::Deepgram) {
                             row = row.fix(DoctorFix::RunSetup);
                         }
                     }
@@ -744,16 +744,19 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
     rows
 }
 
-/// The Deepgram and Groq rows while Nari Labs transcribes alone: neither key
+/// The Deepgram and Groq rows while `single` transcribes alone: neither key
 /// is used, so neither is probed and a missing one is not a warning.
-fn narilabs_skipped_key_rows() -> Vec<DoctorRow> {
+fn single_provider_skipped_key_rows(single: Provider) -> Vec<DoctorRow> {
     [Provider::Deepgram, Provider::Groq]
         .into_iter()
         .map(|provider| {
             DoctorRow::new(
                 format!("{} key", provider.cli_label()),
                 ReadinessStatus::Skip,
-                "Nari Labs is on and transcribes alone; run `voisu narilabs off` to use Groq and Deepgram",
+                format!(
+                    "{} transcribes alone; run `voisu transcriber default` to use Groq and Deepgram",
+                    single.cli_label()
+                ),
             )
             .value("not used")
         })

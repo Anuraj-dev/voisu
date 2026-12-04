@@ -37,7 +37,7 @@ impl ReconciliationModel for NoReconciliationModel {
         Box::pin(async {
             Err(BoundaryError::new(
                 BoundaryKind::Validation,
-                "cloud reconciliation is off while Nari Labs is on",
+                "cloud reconciliation is off while a single transcriber runs",
             ))
         })
     }

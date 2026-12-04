@@ -1,7 +1,9 @@
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
-use voisu_app::config::{DeliveryMode, RenderingPolicy, StoredDelivery, Switch, Tone, WritingMode};
+use voisu_app::config::{
+    DeliveryMode, RenderingPolicy, StoredDelivery, Switch, Tone, Transcriber, WritingMode,
+};
 use voisu_app::doctor::DoctorRow;
 use voisu_app::service::{UserServiceAction, manage_user_service};
 use voisu_app::system::{ProviderHttpClient, SecretToolStore};
@@ -20,6 +22,7 @@ enum CliAction {
     KeyCheck(Provider),
     SetDeepgram(bool),
     Switch(Switch, Option<bool>),
+    Transcriber(Option<Transcriber>),
     LocalUnload(Option<Option<std::time::Duration>>),
     LocalDevice(Option<voisu_app::config::LocalDevice>),
     LocalModel(Option<voisu_app::config::LocalModel>),
@@ -66,6 +69,7 @@ fn main() -> ExitCode {
         Ok(CliAction::KeyCheck(provider)) => key_check(provider),
         Ok(CliAction::SetDeepgram(enabled)) => set_deepgram(enabled),
         Ok(CliAction::Switch(switch, state)) => switch_command(switch, state),
+        Ok(CliAction::Transcriber(transcriber)) => transcriber_command(transcriber),
         Ok(CliAction::LocalUnload(after)) => local_unload(after),
         Ok(CliAction::LocalDevice(device)) => local_device(device),
         Ok(CliAction::LocalModel(setting)) => local_tier(setting),
@@ -390,8 +394,8 @@ fn set_deepgram(enabled: bool) -> ExitCode {
     }
 }
 
-/// Reads or persists an On/Off setting. Most are read where they are used, so
-/// a change applies without a restart; `narilabs` is read at daemon start.
+/// Reads or persists an On/Off setting. Each is read where it is used, so a
+/// change applies without a restart.
 fn switch_command(switch: Switch, state: Option<bool>) -> ExitCode {
     let word = |on: bool| if on { "on" } else { "off" };
     let Some(on) = state else {
@@ -412,9 +416,39 @@ fn switch_command(switch: Switch, state: Option<bool>) -> ExitCode {
                 word(on),
                 switch_meaning(switch, on)
             );
-            if switch == Switch::Narilabs {
-                println!("Restart Voisu to use it: voisu service restart");
-            }
+            ExitCode::SUCCESS
+        }
+        Err(message) => fail(4, &message),
+    }
+}
+
+/// Shows or sets the cloud transcriber. The daemon reads it at start, so a
+/// change needs a restart.
+fn transcriber_command(transcriber: Option<Transcriber>) -> ExitCode {
+    let meaning = |transcriber: Transcriber| match transcriber.single_provider() {
+        None => "cloud Recordings use Groq and Deepgram".to_owned(),
+        Some(provider) => format!(
+            "for testing: {} alone transcribes cloud Recordings; no Groq, Deepgram or Intent Reconstruction",
+            provider.cli_label()
+        ),
+    };
+    let Some(transcriber) = transcriber else {
+        let transcriber = voisu_app::config::transcriber();
+        println!(
+            "Transcriber: {} ({})",
+            transcriber.as_str(),
+            meaning(transcriber)
+        );
+        return ExitCode::SUCCESS;
+    };
+    match voisu_app::config::set_transcriber(transcriber) {
+        Ok(_) => {
+            println!(
+                "Transcriber set to {} ({}).",
+                transcriber.as_str(),
+                meaning(transcriber)
+            );
+            println!("Restart Voisu to use it: voisu service restart");
             ExitCode::SUCCESS
         }
         Err(message) => fail(4, &message),
@@ -506,7 +540,6 @@ fn switch_label(switch: Switch) -> &'static str {
     match switch {
         Switch::UpdateCheck => "Update check",
         Switch::StarPrompt => "Star prompt",
-        Switch::Narilabs => "Nari Labs",
     }
 }
 
@@ -520,10 +553,6 @@ fn switch_meaning(switch: Switch, on: bool) -> &'static str {
         }
         (Switch::StarPrompt, true) => "after a few days of use Voisu may ask for a GitHub star",
         (Switch::StarPrompt, false) => "Voisu never asks for a GitHub star",
-        (Switch::Narilabs, true) => {
-            "for testing: Nari Labs alone transcribes cloud Recordings; no Groq, Deepgram or Intent Reconstruction"
-        }
-        (Switch::Narilabs, false) => "cloud Recordings use Groq and Deepgram",
     }
 }
 
@@ -880,11 +909,11 @@ fn parse_command() -> Result<CliAction, String> {
             Switch::UpdateCheck,
             Some(parse_on_off(state, "update-check")?),
         )),
-        [command] if command == "narilabs" => Ok(CliAction::Switch(Switch::Narilabs, None)),
-        [command, state] if command == "narilabs" => Ok(CliAction::Switch(
-            Switch::Narilabs,
-            Some(parse_on_off(state, "narilabs")?),
-        )),
+        [command] if command == "transcriber" => Ok(CliAction::Transcriber(None)),
+        [command, value] if command == "transcriber" => Ok(CliAction::Transcriber(Some(
+            Transcriber::parse(value)
+                .ok_or("transcriber must be default, narilabs or assemblyai")?,
+        ))),
         [command] if command == "star" => Ok(CliAction::Star),
         [command] if command == "local-unload" => Ok(CliAction::LocalUnload(None)),
         [command, after] if command == "local-unload" => Ok(CliAction::LocalUnload(Some(
@@ -1040,7 +1069,8 @@ fn parse_provider(value: &str) -> Result<Provider, String> {
         "groq" => Ok(Provider::Groq),
         "deepgram" => Ok(Provider::Deepgram),
         "narilabs" => Ok(Provider::Narilabs),
-        _ => Err("provider must be groq, deepgram or narilabs".to_owned()),
+        "assemblyai" => Ok(Provider::AssemblyAi),
+        _ => Err("provider must be groq, deepgram, narilabs or assemblyai".to_owned()),
     }
 }
 
@@ -1058,12 +1088,13 @@ commands:
   history [--json|--verbose]    list recent Recordings
   export <recording-id>         print one Recording's details for a bug report
   doctor [--verbose|-v]         check that everything works
-  key set <groq|deepgram|narilabs>
+  key set <groq|deepgram|narilabs|assemblyai>
                                 save a key (reads it from standard input)
-  key check <groq|deepgram|narilabs>
+  key check <groq|deepgram|narilabs|assemblyai>
                                 check that a saved key works
   deepgram <on|off>             use Deepgram alongside Groq
-  narilabs [on|off]             for testing: Nari Labs alone, no Groq or Deepgram
+  transcriber [default|narilabs|assemblyai]
+                                Groq and Deepgram, or for testing one provider alone
   engine <local|cloud>          transcribe on this computer or online
   delivery [paste|copy]         paste the text for you, or only copy it
   writing [clean|exact]         fix grammar and misheard words, or keep your words as spoken

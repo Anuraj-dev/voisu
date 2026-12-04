@@ -227,14 +227,14 @@ pub fn execute(job: Job, replies: &Sender<Reply>) {
             },
             &[Refresh::Settings],
         )),
-        Job::SetNarilabs(on) => send(applied_setting(
-            config::set_switch(config::Switch::Narilabs, on),
-            format!("Nari Labs turned {}.", if on { "on" } else { "off" }),
+        Job::SetTranscriber(transcriber) => send(applied_setting(
+            config::set_transcriber(transcriber),
+            format!("Transcriber set to {}.", transcriber.label()),
             "Restart Voisu to apply.",
             &[
                 Refresh::Settings,
                 Refresh::Doctor,
-                Refresh::PendingRestart(SettingsRow::Narilabs),
+                Refresh::PendingRestart(SettingsRow::Transcriber),
             ],
         )),
         Job::SetStarPrompt(on) => send(applied_setting(
@@ -300,7 +300,7 @@ fn load_settings() -> SettingsSnapshot {
         rendering: config::rendering_policy(),
         tone: config::tone(),
         deepgram: config::deepgram_enabled(),
-        narilabs: config::narilabs_enabled(),
+        transcriber: config::transcriber(),
         local_idle_unload: config::local_idle_unload(),
         local_device: config::local_device(),
         local_model: config::local_model(),
@@ -501,10 +501,11 @@ fn close_star() -> Reply {
 
 /// Setup has not run when Cloud mode has no key stored for either Provider. A
 /// locked or missing keyring is a different problem, and the doctor reports it.
-/// While `narilabs` is on neither key is used; the doctor reports the Nari Labs
-/// key instead.
+/// With a non-default transcriber neither key is used; the doctor reports that
+/// Provider's key instead.
 fn setup_needed() -> bool {
-    if crate::local_setup::is_local_mode() || config::narilabs_enabled() {
+    if crate::local_setup::is_local_mode() || config::transcriber() != config::Transcriber::Default
+    {
         return false;
     }
     let mut store = SecretToolStore;
