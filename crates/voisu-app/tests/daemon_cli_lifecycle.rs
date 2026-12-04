@@ -13221,24 +13221,43 @@ fn flagged_dpr_snapshots_policy_per_recording_and_observes_later_config_changes(
     daemon.terminate();
 }
 
-/// A loopback Nari Labs realtime endpoint. It records the handshake and the
-/// `session.configure` message, answers `session.configured`, and on the
+/// A loopback Nari Labs realtime endpoint, bound before the daemon starts
+/// and served once its marker directory exists. It records the handshake and
+/// the `session.configure` message, answers `session.configured`, and on the
 /// end-of-input commit returns `transcript` as the one completed item.
-fn spawn_mock_narilabs(markers: &Path, transcript: &'static str) -> String {
+struct MockNarilabs {
+    listener: TcpListener,
+    url: String,
+    transcript: &'static str,
+}
+
+fn spawn_mock_narilabs_at_free_port(transcript: &'static str) -> MockNarilabs {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!(
+    let url = format!(
         "ws://127.0.0.1:{}/v1/realtime?intent=transcription",
         listener.local_addr().unwrap().port()
     );
-    let markers = markers.to_path_buf();
-    thread::spawn(move || {
-        for connection in listener.incoming() {
-            let Ok(connection) = connection else { break };
-            let markers = markers.clone();
-            thread::spawn(move || serve_mock_narilabs_connection(connection, &markers, transcript));
-        }
-    });
-    endpoint
+    MockNarilabs {
+        listener,
+        url,
+        transcript,
+    }
+}
+
+impl MockNarilabs {
+    fn serve(self, markers: &Path) {
+        let markers = markers.to_path_buf();
+        let transcript = self.transcript;
+        thread::spawn(move || {
+            for connection in self.listener.incoming() {
+                let Ok(connection) = connection else { break };
+                let markers = markers.clone();
+                thread::spawn(move || {
+                    serve_mock_narilabs_connection(connection, &markers, transcript)
+                });
+            }
+        });
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -13323,89 +13342,158 @@ fn spawn_connection_counter() -> (String, Arc<AtomicUsize>) {
     (format!("http://{address}"), count)
 }
 
-#[test]
-fn narilabs_on_transcribes_alone_with_no_groq_or_deepgram_key_and_no_groq_call() {
-    let runtime = TempDir::new().unwrap();
-    let commands = TempDir::new().unwrap();
-    let config_home = TempDir::new().unwrap();
-    fs::create_dir_all(config_home.path().join("voisu")).unwrap();
-    fs::write(
-        config_home.path().join("voisu").join("config.toml"),
-        "narilabs = \"on\"\nupdate_check = \"off\"\nstar_prompt = \"off\"\n",
-    )
-    .unwrap();
-    write_fake_command(
-        commands.path(),
-        "pw-record",
+/// A fake `pw-record` that streams the JFK fixture: speech the Cloud speech
+/// check hears.
+fn speech_pw_record() -> String {
+    format!(
         r#"#!/bin/sh
+dir=$(dirname "$0")
+tail -c +45 "{}/tests/fixtures/jfk-3s.wav"
+: > "$dir/pw-record.ready"
+trap 'trap - EXIT; exit 0' INT TERM
+i=0
+while [ "$i" -lt 6000 ]; do /usr/bin/sleep 0.01; i=$((i + 1)); done
+"#,
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+/// A fake `pw-record` that streams a steady tone: loud enough for the capture's
+/// energy gate, but no speech.
+const TONE_PW_RECORD: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 yes "$(printf '\001\100\300')" | head -c 32000
 : > "$dir/pw-record.ready"
 trap 'trap - EXIT; exit 0' INT TERM
 i=0
 while [ "$i" -lt 6000 ]; do /usr/bin/sleep 0.01; i=$((i + 1)); done
-"#,
-    );
-    write_fake_command(
-        commands.path(),
-        "wl-copy",
-        r#"#!/bin/sh
+"#;
+
+/// A production daemon with `config` and no Groq or Deepgram key, whose
+/// Groq, Deepgram, grammar and DPR endpoints all point at a connection
+/// counter, and whose `curl` and `secret-tool` record every call.
+struct SingleProviderDaemon {
+    runtime: TempDir,
+    commands: TempDir,
+    _config_home: TempDir,
+    daemon: Daemon,
+    connections: Arc<AtomicUsize>,
+}
+
+impl SingleProviderDaemon {
+    fn start(config: &str, pw_record: &str, environment: &[(&str, &str)]) -> Self {
+        let runtime = TempDir::new().unwrap();
+        let commands = TempDir::new().unwrap();
+        let config_home = TempDir::new().unwrap();
+        fs::create_dir_all(config_home.path().join("voisu")).unwrap();
+        fs::write(
+            config_home.path().join("voisu").join("config.toml"),
+            format!("{config}update_check = \"off\"\nstar_prompt = \"off\"\n"),
+        )
+        .unwrap();
+        write_fake_command(commands.path(), "pw-record", pw_record);
+        write_fake_command(
+            commands.path(),
+            "wl-copy",
+            r#"#!/bin/sh
 dir=$(dirname "$0")
 cat > "$dir/clipboard"
 "#,
-    );
-    // Every Groq HTTP call goes through curl, and every stored-key lookup
-    // through secret-tool: either one running is a failure below.
-    for tool in ["curl", "secret-tool"] {
-        write_fake_command(
-            commands.path(),
-            tool,
-            &format!(
-                "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/{tool}.calls\"\ncat > /dev/null\nexit 7\n"
-            ),
         );
-    }
-    let narilabs_endpoint = spawn_mock_narilabs(commands.path(), "hello from Nari Labs");
-    let (counter, connections) = spawn_connection_counter();
-    let path = format!(
-        "{}:{}",
-        commands.path().display(),
-        std::env::var("PATH").unwrap()
-    );
-    let groq_transcription = format!("{counter}/audio/transcriptions");
-    let groq_chat = format!("{counter}/chat/completions");
-    let deepgram = format!("{counter}/v1/listen");
-    let daemon = Daemon::start_production_with_env(
-        runtime.path(),
-        &[
-            ("PATH", &path),
+        // Every Groq HTTP call goes through curl, and every stored-key lookup
+        // through secret-tool: either one running is a failure.
+        for tool in ["curl", "secret-tool"] {
+            write_fake_command(
+                commands.path(),
+                tool,
+                &format!(
+                    "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/{tool}.calls\"\ncat > /dev/null\nexit 7\n"
+                ),
+            );
+        }
+        let (counter, connections) = spawn_connection_counter();
+        let path = format!(
+            "{}:{}",
+            commands.path().display(),
+            std::env::var("PATH").unwrap()
+        );
+        let groq_transcription = format!("{counter}/audio/transcriptions");
+        let groq_chat = format!("{counter}/chat/completions");
+        let deepgram = format!("{counter}/v1/listen");
+        let mut full_environment = vec![
+            ("PATH", path.as_str()),
             ("XDG_CONFIG_HOME", config_home.path().to_str().unwrap()),
             (NO_CLOUD_KEYS, "1"),
             // Smart Writing with Intent Reconstruction left at its default.
             (UNSET_INTENT_RECONSTRUCTION, "1"),
-            ("VOISU_NARILABS_API_KEY", "nari-secret"),
-            ("VOISU_NARILABS_TRANSCRIPTION_URL", &narilabs_endpoint),
             ("VOISU_GROQ_TRANSCRIPTION_URL", &groq_transcription),
             ("VOISU_GROQ_RECONCILIATION_URL", &groq_chat),
             ("VOISU_DEEPGRAM_TRANSCRIPTION_URL", &deepgram),
             ("VOISU_TEST_MINIMAL_GRAMMAR_ENDPOINT", &groq_chat),
             ("VOISU_TEST_DPR_ENDPOINT", &groq_chat),
             ("VOISU_RECORDING_DEADLINE_MS", "5000"),
+        ];
+        full_environment.extend_from_slice(environment);
+        let daemon = Daemon::start_production_with_env(runtime.path(), &full_environment);
+        Self {
+            runtime,
+            commands,
+            _config_home: config_home,
+            daemon,
+            connections,
+        }
+    }
+
+    fn markers(&self) -> &Path {
+        self.commands.path()
+    }
+
+    /// Stops the daemon and asserts no Groq, Deepgram, grammar or DPR call
+    /// and no stored-key lookup happened.
+    fn assert_no_groq_or_deepgram_call(self, provider: &str) {
+        let diagnostics = self.daemon.terminate_and_stderr();
+        for tool in ["curl", "secret-tool"] {
+            let calls = self.commands.path().join(format!("{tool}.calls"));
+            assert!(
+                !calls.exists(),
+                "{tool} ran while {provider} was on: {}\n{diagnostics}",
+                fs::read_to_string(&calls).unwrap_or_default()
+            );
+        }
+        assert_eq!(
+            self.connections.load(Ordering::SeqCst),
+            0,
+            "a Groq, Deepgram, grammar or DPR endpoint was reached: {diagnostics}"
+        );
+    }
+}
+
+#[test]
+fn narilabs_on_transcribes_alone_with_no_groq_or_deepgram_key_and_no_groq_call() {
+    let narilabs_endpoint = spawn_mock_narilabs_at_free_port("hello from Nari Labs");
+    let daemon = SingleProviderDaemon::start(
+        "narilabs = \"on\"\n",
+        &speech_pw_record(),
+        &[
+            ("VOISU_NARILABS_API_KEY", "nari-secret"),
+            ("VOISU_NARILABS_TRANSCRIPTION_URL", &narilabs_endpoint.url),
         ],
     );
+    narilabs_endpoint.serve(daemon.markers());
+    let runtime = daemon.runtime.path();
 
-    let started = voisu(runtime.path(), "start");
+    let started = voisu(runtime, "start");
     assert!(started.status.success(), "{}", stderr(&started));
-    wait_for_marker(commands.path(), "pw-record.ready");
-    let stopped = voisu(runtime.path(), "stop");
+    wait_for_marker(daemon.markers(), "pw-record.ready");
+    let stopped = voisu(runtime, "stop");
     assert!(stopped.status.success(), "{}", stderr(&stopped));
-    wait_for_marker(commands.path(), "narilabs.closed");
+    wait_for_marker(daemon.markers(), "narilabs.closed");
 
     assert_eq!(
-        fs::read_to_string(commands.path().join("clipboard")).unwrap(),
+        fs::read_to_string(daemon.markers().join("clipboard")).unwrap(),
         "Hello from Nari Labs."
     );
-    let history = ipc_request(runtime.path(), r#"{"version":1,"command":"history"}"#);
+    let history = ipc_request(runtime, r#"{"version":1,"command":"history"}"#);
     assert_eq!(
         history["history"][0]["selection"], "source_narilabs",
         "{history}"
@@ -13415,36 +13503,64 @@ cat > "$dir/clipboard"
         "{history}"
     );
     assert_eq!(
-        fs::read_to_string(commands.path().join("narilabs.authorization")).unwrap(),
+        fs::read_to_string(daemon.markers().join("narilabs.authorization")).unwrap(),
         "Bearer nari-secret"
     );
     let configure: Value = serde_json::from_str(
-        &fs::read_to_string(commands.path().join("narilabs.configure")).unwrap(),
+        &fs::read_to_string(daemon.markers().join("narilabs.configure")).unwrap(),
     )
     .unwrap();
     assert_eq!(configure["session"]["model"], "qwen3-asr");
     assert!(
-        fs::read_to_string(commands.path().join("narilabs.appends"))
+        configure["session"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("never Devanagari"),
+        "{configure}"
+    );
+    assert!(
+        fs::read_to_string(daemon.markers().join("narilabs.appends"))
             .unwrap()
             .parse::<usize>()
             .unwrap()
             >= 1
     );
+    daemon.assert_no_groq_or_deepgram_call("Nari Labs");
+}
 
-    let diagnostics = daemon.terminate_and_stderr();
-    for tool in ["curl", "secret-tool"] {
-        let calls = commands.path().join(format!("{tool}.calls"));
-        assert!(
-            !calls.exists(),
-            "{tool} ran while Nari Labs was on: {}\n{diagnostics}",
-            fs::read_to_string(&calls).unwrap_or_default()
-        );
-    }
-    assert_eq!(
-        connections.load(Ordering::SeqCst),
-        0,
-        "a Groq, Deepgram, grammar or DPR endpoint was reached: {diagnostics}"
+/// Given no speech, Nari Labs returns text anyway (its prompt, read back). The
+/// Cloud speech check refuses the Recording first, as a silent one, whatever
+/// the provider answers.
+#[test]
+fn narilabs_delivers_nothing_for_a_recording_without_speech() {
+    let narilabs_endpoint = spawn_mock_narilabs_at_free_port("words invented from a tone");
+    let daemon = SingleProviderDaemon::start(
+        "narilabs = \"on\"\n",
+        TONE_PW_RECORD,
+        &[
+            ("VOISU_NARILABS_API_KEY", "nari-secret"),
+            ("VOISU_NARILABS_TRANSCRIPTION_URL", &narilabs_endpoint.url),
+        ],
     );
+    narilabs_endpoint.serve(daemon.markers());
+    let runtime = daemon.runtime.path();
+
+    assert!(voisu(runtime, "start").status.success());
+    wait_for_marker(daemon.markers(), "pw-record.ready");
+    let stopped = ipc_request(runtime, r#"{"version":1,"command":"stop"}"#);
+    assert_eq!(stopped["ok"], false, "{stopped}");
+    assert_eq!(stopped["message"], "Didn't hear any words", "{stopped}");
+    let observed = ipc_request(runtime, OVERLAY_STATUS);
+    assert_eq!(
+        observed["overlay_event"]["outcome"], "silent_recording",
+        "{observed}"
+    );
+    assert!(
+        !daemon.markers().join("clipboard").exists(),
+        "a Recording without speech delivered text"
+    );
+    assert_eq!(status_headline(&voisu(runtime, "status")), "Ready\n");
+    daemon.assert_no_groq_or_deepgram_call("Nari Labs");
 }
 
 #[test]

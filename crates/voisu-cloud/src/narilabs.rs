@@ -6,6 +6,7 @@
 // `deepgram.rs`: one long-lived I/O task per Recording, adopted by the
 // cleanup supervisor on drop, redialed only before any audio was delivered.
 
+use super::prompt_echo::PromptEcho;
 use super::*;
 
 /// The one Nari Labs model Voisu requests.
@@ -44,6 +45,16 @@ const NARILABS_CANCEL_POLL: Duration = Duration::from_millis(100);
 /// `client_event_id` on the acknowledgement.
 const NARILABS_COMMIT_EVENT_ID: &str = "voisu_end_of_input";
 
+/// Sent after the dictionary terms in every session prompt. Measured on the
+/// cloud bench (dictionary plus this hint, language `en`): English WER 14.0%
+/// to 12.8%, Hinglish 131.8% to 75.0%.
+pub const NARILABS_HINGLISH_HINT: &str = "Hinglish (Hindi mixed with English) is written in \
+Latin script, never Devanagari, e.g. 'kal subah meeting rakh lete hain, tab tak notes bhej dena'.";
+
+/// The instruction half of the hint, matched alone in case only it is echoed.
+const NARILABS_HINGLISH_RULE: &str =
+    "Hinglish (Hindi mixed with English) is written in Latin script, never Devanagari";
+
 /// Language codes `qwen3-asr` accepts. Anything else is sent as `null`, which
 /// asks the server to detect the language.
 const NARILABS_LANGUAGES: &[&str] = &[
@@ -53,7 +64,8 @@ const NARILABS_LANGUAGES: &[&str] = &[
 
 pub struct NarilabsProvider {
     host: Arc<dyn CloudHost>,
-    /// Dictionary terms for the session `prompt`; empty omits the field.
+    /// The comma-separated dictionary glossary; the session `prompt` is this
+    /// followed by [`NARILABS_HINGLISH_HINT`].
     prompt: String,
     /// The Recording's resolved transcription-language snapshot.
     language: String,
@@ -77,15 +89,35 @@ impl TranscriptProvider for NarilabsProvider {
     fn start(&mut self, _recording_id: u64) -> Result<Box<dyn ProviderStream>, BoundaryError> {
         let credential = self.host.load_credential(Provider::Narilabs)?;
         let url = narilabs_streaming_url(&narilabs_base_url())?;
-        let configure = narilabs_session_configure(narilabs_language(&self.language), &self.prompt);
+        let configure = narilabs_session_configure(
+            narilabs_language(&self.language),
+            &narilabs_session_prompt(&self.prompt),
+        );
         Ok(Box::new(NarilabsStream::connect(
             url,
             credential,
             configure,
+            narilabs_prompt_echo(&self.prompt),
             NarilabsTimings::default(),
             self.host.cleanup().clone(),
         )))
     }
+}
+
+/// The session prompt: the dictionary glossary, then the Hinglish hint.
+pub fn narilabs_session_prompt(glossary: &str) -> String {
+    let glossary = glossary.trim().trim_end_matches(['.', ',']);
+    if glossary.is_empty() {
+        NARILABS_HINGLISH_HINT.to_owned()
+    } else {
+        format!("{glossary}. {NARILABS_HINGLISH_HINT}")
+    }
+}
+
+/// `qwen3-asr` reads its prompt back as the transcript when it hears no
+/// speech, so every completed item is filtered against that prompt.
+fn narilabs_prompt_echo(glossary: &str) -> PromptEcho {
+    PromptEcho::new(glossary, &[NARILABS_HINGLISH_HINT, NARILABS_HINGLISH_RULE])
 }
 
 fn narilabs_base_url() -> String {
@@ -187,9 +219,11 @@ fn narilabs_error_event(message: &serde_json::Value) -> BoundaryError {
 /// Recording yields several items (the server auto-commits at 36 s with
 /// `commit_reason: "max_duration"`); their texts are joined with one space in
 /// first-seen item order. Partials only register an item as owed: they are
-/// never part of the Transcript.
+/// never part of the Transcript. Each item is stripped of any read-back of the
+/// session prompt.
 #[derive(Default)]
 pub(super) struct NarilabsTranscriptAccumulator {
+    echo: PromptEcho,
     /// Every item_id the server referenced, in first-seen order.
     seen_items: Vec<String>,
     /// Final text per completed item_id.
@@ -202,6 +236,13 @@ pub(super) struct NarilabsTranscriptAccumulator {
 }
 
 impl NarilabsTranscriptAccumulator {
+    fn with_echo(echo: PromptEcho) -> Self {
+        Self {
+            echo,
+            ..Self::default()
+        }
+    }
+
     fn note_item(&mut self, item_id: &str) {
         if !self.seen_items.iter().any(|seen| seen == item_id) {
             self.seen_items.push(item_id.to_owned());
@@ -258,8 +299,8 @@ impl NarilabsTranscriptAccumulator {
         self.seen_items
             .iter()
             .filter_map(|item| self.completed.get(item))
+            .map(|text| self.echo.strip(text))
             .filter(|text| !text.is_empty())
-            .map(String::as_str)
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -310,11 +351,12 @@ impl NarilabsStream {
         url: String,
         credential: Credential,
         configure: String,
+        echo: PromptEcho,
         timings: NarilabsTimings,
         reaper: CleanupSupervisor,
     ) -> Self {
         let (outbound_tx, outbound_rx) = tokio::sync::mpsc::unbounded_channel();
-        let transcript = Arc::new(Mutex::new(NarilabsTranscriptAccumulator::default()));
+        let transcript = Arc::new(Mutex::new(NarilabsTranscriptAccumulator::with_echo(echo)));
         let cancel = CancelRegistry::new();
         let shutdown = Arc::new(tokio::sync::Notify::new());
         let io_task = tokio::spawn(narilabs_ws_task(
@@ -866,6 +908,8 @@ mod tests {
 
     type ServerSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
+    const TEST_GLOSSARY: &str = "Voisu, Hyprland, omarchy, waybar, Claude Code, Groq, Deepgram";
+
     async fn mock_listener() -> (tokio::net::TcpListener, String) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!(
@@ -879,7 +923,8 @@ mod tests {
         NarilabsStream::connect(
             narilabs_streaming_url(url).expect("test endpoint is loopback"),
             Credential::new("test-key".to_owned()).expect("valid test credential"),
-            narilabs_session_configure(Some("en"), "Voisu, Hyprland"),
+            narilabs_session_configure(Some("en"), &narilabs_session_prompt(TEST_GLOSSARY)),
+            narilabs_prompt_echo(TEST_GLOSSARY),
             NarilabsTimings {
                 configure,
                 close_grace: Duration::from_secs(3),
@@ -1025,12 +1070,82 @@ mod tests {
         assert_eq!(configure["type"], "session.configure");
         assert_eq!(configure["session"]["model"], "qwen3-asr");
         assert_eq!(configure["session"]["language"], "en");
-        assert_eq!(configure["session"]["prompt"], "Voisu, Hyprland");
+        assert_eq!(
+            configure["session"]["prompt"],
+            format!("{TEST_GLOSSARY}. {NARILABS_HINGLISH_HINT}")
+        );
         assert!(configure["session"]["turn_detection"].is_null());
         assert_eq!(audio, pcm, "every PCM byte must arrive, in order");
         drop(stream);
         assert!(reaper.drain(Duration::from_secs(2)).await);
         assert_eq!(reaper.pending(), 0);
+    }
+
+    /// The bench and a real 84 s Recording: given no speech, `qwen3-asr`
+    /// returns its session prompt as an item, at the start or mid-Recording.
+    #[tokio::test]
+    async fn every_item_is_stripped_of_a_read_back_prompt() {
+        let (listener, url) = mock_listener().await;
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = accept(&listener).await;
+            next_json(&mut socket).await.unwrap();
+            send(
+                &mut socket,
+                serde_json::json!({"type": "session.configured"}),
+            )
+            .await;
+            let prompt_echo = format!("{TEST_GLOSSARY}. {NARILABS_HINGLISH_HINT}");
+            while let Some(message) = next_json(&mut socket).await {
+                if message["type"] == "input_audio_buffer.commit" {
+                    for (item, text) in [
+                        ("a", format!("{TEST_GLOSSARY} So the plan is simple.")),
+                        ("b", prompt_echo.clone()),
+                        ("c", "Ask Claude Code to fix waybar.".to_owned()),
+                        ("d", NARILABS_HINGLISH_HINT.to_owned()),
+                    ] {
+                        send(&mut socket, completed(item, &text, "max_duration")).await;
+                    }
+                    send(
+                        &mut socket,
+                        serde_json::json!({
+                            "type": "input_audio_buffer.commit_empty",
+                            "client_event_id": NARILABS_COMMIT_EVENT_ID,
+                        }),
+                    )
+                    .await;
+                    break;
+                }
+            }
+            drain_until_close(&mut socket).await;
+        });
+        let reaper = CleanupSupervisor::new();
+        let mut stream = test_stream(&url, Duration::from_secs(2), &reaper);
+        let transcript = stream
+            .complete(CapturedAudio::new(vec![1u8; 64]))
+            .await
+            .unwrap();
+        assert_eq!(
+            transcript.text,
+            "So the plan is simple. Ask Claude Code to fix waybar."
+        );
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn an_item_that_only_echoes_the_prompt_leaves_an_empty_transcript() {
+        let mut accumulator =
+            NarilabsTranscriptAccumulator::with_echo(narilabs_prompt_echo(TEST_GLOSSARY));
+        accumulator.ingest_completed("a", &narilabs_session_prompt(TEST_GLOSSARY));
+        assert_eq!(accumulator.text(), "");
+    }
+
+    #[test]
+    fn the_session_prompt_is_the_glossary_then_the_hinglish_hint() {
+        assert_eq!(narilabs_session_prompt(""), NARILABS_HINGLISH_HINT);
+        assert_eq!(
+            narilabs_session_prompt("Voisu, Groq"),
+            format!("Voisu, Groq. {NARILABS_HINGLISH_HINT}")
+        );
     }
 
     #[tokio::test]
