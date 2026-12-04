@@ -336,6 +336,17 @@ class _WebSocket:
                     return message.decode("utf-8")
 
     def close(self) -> None:
+        """Close handshake (code 1000), then the socket. A provider that counts
+        concurrent sessions may hold a session open until it sees the close
+        frame, so an abrupt socket close can refuse the next connection."""
+        try:
+            self.sock.settimeout(2.0)
+            self._send_frame(0x8, struct.pack("!H", 1000))
+            # Drain until the server's close frame (or EOF / timeout).
+            while self.recv_text() is not None:
+                pass
+        except (OSError, ProviderError, ValueError, UnicodeDecodeError):
+            pass
         try:
             self.sock.close()
         except OSError:
@@ -408,7 +419,28 @@ def _keyterms() -> list[str]:
 AAI_STREAM_CHUNK_BYTES = 3_200  # 100 ms of 16 kHz s16le, inside the documented 50-100 ms sweet spot
 
 
+class _SessionRefused(ProviderError):
+    """AssemblyAI refused the session: too many concurrent sessions (1008)."""
+
+
 def _assemblyai_streaming(job: Job) -> str:
+    """Retries a refused session with backoff: a session from an earlier
+    record can still count against the concurrency cap for a few seconds
+    after it ends. The wait and the refused attempts are not latency."""
+    for attempt in range(1, MAX_RETRIES + 2):
+        try:
+            return _assemblyai_stream_once(job)
+        except _SessionRefused:
+            if attempt > MAX_RETRIES:
+                raise
+            wait = min(RETRY_AFTER_CAP_S, 2.0 ** attempt)
+            job.call.retries += 1
+            job.call.retry_wait_s += wait
+            _sleep(wait)
+    raise AssertionError("unreachable")
+
+
+def _assemblyai_stream_once(job: Job) -> str:
     # https://www.assemblyai.com/docs/streaming: v3 WebSocket, raw PCM binary
     # frames. Audio is paced at real time, as a live Recording would arrive;
     # latency is last chunk sent -> Termination (all final turns flushed), the
@@ -422,16 +454,25 @@ def _assemblyai_streaming(job: Job) -> str:
         params["keyterms_prompt"] = json.dumps(terms)
     ws = _WebSocket(job.url("/v3/ws?" + urllib.parse.urlencode(params)), {"Authorization": job.key("ASSEMBLYAI_API_KEY")}, job.call.timeout, job.call)
     finals: dict[int, str] = {}
+    began = terminated = False
+    stop_sending = threading.Event()
+    sender: threading.Thread | None = None
     try:
         begin = json.loads(ws.recv_text() or "{}")
         if begin.get("type") != "Begin":
-            raise ProviderError(job.call.redact(f"expected Begin, got {str(begin)[:ERROR_CHARS]}"))
+            detail = job.call.redact(f"expected Begin, got {str(begin)[:ERROR_CHARS]}")
+            if begin.get("error_code") == 1008 and "concurrent" in str(begin.get("error")).lower():
+                raise _SessionRefused(detail)
+            raise ProviderError(detail)
+        began = True
         sender_error: list[BaseException] = []
 
         def send_audio() -> None:
             try:
                 started = time.monotonic()
                 for i, start in enumerate(range(0, len(pcm), AAI_STREAM_CHUNK_BYTES)):
+                    if stop_sending.is_set():
+                        return
                     delay = started + i * 0.1 - time.monotonic()
                     if delay > 0:
                         time.sleep(delay)
@@ -460,11 +501,23 @@ def _assemblyai_streaming(job: Job) -> str:
                 sender.join(timeout=5)
                 if sender_error:
                     raise ProviderError(job.call.redact(f"send failed: {sender_error[0]}"))
+                terminated = True
                 job.call.latency_s += time.monotonic() - last_sent[0]
                 return " ".join(finals[k].strip() for k in sorted(finals) if finals[k].strip())
     except (OSError, ValueError) as exc:
         raise ProviderError(job.call.redact(f"websocket failed: {exc}")) from exc
     finally:
+        # Billing and the concurrency cap run until the session ends: on any
+        # failure after Begin, ask for Termination before closing.
+        stop_sending.set()
+        if sender is not None:
+            # One writer at a time: let the sender stop before the Terminate.
+            sender.join(timeout=1.0)
+        if began and not terminated:
+            try:
+                ws.send_text(json.dumps({"type": "Terminate"}))
+            except OSError:
+                pass
         ws.close()
 
 
