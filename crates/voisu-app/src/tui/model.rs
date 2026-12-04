@@ -115,6 +115,8 @@ pub struct SettingsSnapshot {
     pub rendering: RenderingPolicy,
     pub tone: WritingTone,
     pub deepgram: bool,
+    /// Nari Labs transcribes cloud Recordings alone (testing).
+    pub narilabs: bool,
     /// How long an idle Local worker keeps its model loaded; `None` = never.
     pub local_idle_unload: Option<Duration>,
     /// Where the whisper.cpp Local model runs.
@@ -246,6 +248,7 @@ pub enum Job {
     },
     SetUpdateCheck(bool),
     SetStarPrompt(bool),
+    SetNarilabs(bool),
     /// Opens the repository page and ends the star nudge for good.
     Star,
     /// Closes the Home star line (30 days the first time, for good after).
@@ -303,6 +306,7 @@ impl fmt::Debug for Job {
             }
             Job::SetUpdateCheck(on) => write!(f, "SetUpdateCheck({on})"),
             Job::SetStarPrompt(on) => write!(f, "SetStarPrompt({on})"),
+            Job::SetNarilabs(on) => write!(f, "SetNarilabs({on})"),
             Job::Star => f.write_str("Star"),
             Job::CloseStar => f.write_str("CloseStar"),
             Job::SetEngine { mode, local_ready } => write!(f, "SetEngine({mode:?}, {local_ready})"),
@@ -615,6 +619,8 @@ pub enum SettingsRow {
     Deepgram,
     GroqKey,
     DeepgramKey,
+    Narilabs,
+    NarilabsKey,
     TriggerKey,
     LocalUnload,
     LocalDevice,
@@ -660,6 +666,8 @@ pub const SECTIONS: [Section; 5] = [
             SettingsRow::GroqKey,
             SettingsRow::DeepgramKey,
             SettingsRow::Deepgram,
+            SettingsRow::NarilabsKey,
+            SettingsRow::Narilabs,
         ],
     },
     Section {
@@ -683,8 +691,8 @@ pub const SECTIONS: [Section; 5] = [
 
 impl SettingsRow {
     /// Every row in [`SECTIONS`] order, headings left out.
-    pub const ALL: [SettingsRow; 17] = {
-        let mut all = [SettingsRow::Engine; 17];
+    pub const ALL: [SettingsRow; 19] = {
+        let mut all = [SettingsRow::Engine; 19];
         let mut filled = 0;
         let mut section = 0;
         while section < SECTIONS.len() {
@@ -712,6 +720,8 @@ impl SettingsRow {
             SettingsRow::Deepgram => "Deepgram",
             SettingsRow::GroqKey => "Groq key",
             SettingsRow::DeepgramKey => "Deepgram key",
+            SettingsRow::Narilabs => "Nari Labs",
+            SettingsRow::NarilabsKey => "Nari Labs key",
             SettingsRow::TriggerKey => "Trigger Key",
             SettingsRow::LocalUnload => "Local unload",
             SettingsRow::LocalDevice => "Local device",
@@ -742,7 +752,9 @@ impl SettingsRow {
     fn enter_label(self) -> Option<&'static str> {
         match self {
             SettingsRow::TriggerKey => None,
-            SettingsRow::GroqKey | SettingsRow::DeepgramKey => Some("enter key"),
+            SettingsRow::GroqKey | SettingsRow::DeepgramKey | SettingsRow::NarilabsKey => {
+                Some("enter key")
+            }
             SettingsRow::RunSetup => Some("run setup"),
             SettingsRow::Star => Some("star"),
             _ => Some("change"),
@@ -770,6 +782,12 @@ impl SettingsRow {
             }
             SettingsRow::DeepgramKey => {
                 "Your Deepgram key. Press ↵ to enter a new one; it is checked before it is saved."
+            }
+            SettingsRow::Narilabs => {
+                "For testing. On uses Nari Labs alone; no Groq, Deepgram or Intent Reconstruction."
+            }
+            SettingsRow::NarilabsKey => {
+                "Your Nari Labs key. Press ↵ to enter a new one; it is checked before it is saved."
             }
             SettingsRow::TriggerKey => {
                 "The shortcut that starts and stops a Recording. You can't change it here."
@@ -1205,6 +1223,10 @@ impl App {
             SettingsRow::StarPrompt => self.settings.map_or_else(loading, |settings| {
                 plain(if settings.star_prompt { "On" } else { "Off" }.to_owned())
             }),
+            SettingsRow::Narilabs => self.settings.map_or_else(loading, |settings| {
+                plain(if settings.narilabs { "On" } else { "Off" }.to_owned())
+            }),
+            SettingsRow::NarilabsKey => self.key_value(Provider::Narilabs),
             SettingsRow::GroqKey => self.key_value(Provider::Groq),
             SettingsRow::DeepgramKey => self.key_value(Provider::Deepgram),
             SettingsRow::TriggerKey => match (&self.shortcut, &self.daemon) {
@@ -1827,6 +1849,15 @@ impl App {
             SettingsRow::DeepgramKey => {
                 self.prompt = Some(Prompt::Key(Provider::Deepgram, PromptText::default()));
             }
+            SettingsRow::Narilabs => {
+                if let Some(settings) = &mut self.settings {
+                    settings.narilabs = !settings.narilabs;
+                    effects.push(Effect::Job(Job::SetNarilabs(settings.narilabs)));
+                }
+            }
+            SettingsRow::NarilabsKey => {
+                self.prompt = Some(Prompt::Key(Provider::Narilabs, PromptText::default()));
+            }
             SettingsRow::TriggerKey => return,
             SettingsRow::RunSetup => self.start_setup(effects),
             SettingsRow::Star => {
@@ -2234,6 +2265,7 @@ pub(super) mod test_support {
             rendering: RenderingPolicy::Adaptive,
             tone: WritingTone::Formal,
             deepgram: true,
+            narilabs: false,
             local_idle_unload: crate::config::DEFAULT_LOCAL_IDLE_UNLOAD,
             local_device: crate::config::LocalDevice::Auto,
             local_model: crate::config::LocalModel::Auto,
@@ -3765,6 +3797,48 @@ mod tests {
             [Effect::Job(Job::SetDeepgram(false))]
         ));
         assert_eq!(app.setting_value(SettingsRow::Deepgram).0, "Off");
+    }
+
+    #[test]
+    fn nari_labs_flips_on_and_off_and_its_key_row_asks_for_a_key() {
+        let mut app = ready_app();
+        app.tab = Tab::Settings;
+        assert!(
+            SettingsRow::Narilabs
+                .description()
+                .contains("Nari Labs alone; no Groq, Deepgram or Intent Reconstruction")
+        );
+        select(&mut app, SettingsRow::Narilabs);
+        assert_eq!(app.selected_setting(), SettingsRow::Narilabs);
+        assert_eq!(app.setting_value(SettingsRow::Narilabs).0, "Off");
+        let effects = press(&mut app, KeyCode::Enter, 0);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Job(Job::SetNarilabs(true))]
+        ));
+        assert_eq!(app.setting_value(SettingsRow::Narilabs).0, "On");
+        let effects = press(&mut app, KeyCode::Enter, 0);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Job(Job::SetNarilabs(false))]
+        ));
+        assert_eq!(app.setting_value(SettingsRow::Narilabs).0, "Off");
+
+        // The key row reads the doctor's "Nari Labs key" row.
+        assert_eq!(app.setting_value(SettingsRow::NarilabsKey).0, "Not checked");
+        let mut rows = healthy_rows();
+        rows.push(row("Nari Labs key", "valid", ReadinessStatus::Pass));
+        app.doctor = Some(rows);
+        assert_eq!(
+            app.setting_value(SettingsRow::NarilabsKey),
+            (KEY_WORKS.to_owned(), Tone::Success)
+        );
+        select(&mut app, SettingsRow::NarilabsKey);
+        let _ = press(&mut app, KeyCode::Enter, 0);
+        assert!(matches!(
+            app.prompt,
+            Some(Prompt::Key(Provider::Narilabs, _))
+        ));
     }
 
     #[test]

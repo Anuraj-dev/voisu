@@ -209,6 +209,7 @@ fn key_label(provider: Provider) -> &'static str {
     match provider {
         Provider::Groq => SettingsRow::GroqKey.label(),
         Provider::Deepgram => SettingsRow::DeepgramKey.label(),
+        Provider::Narilabs => SettingsRow::NarilabsKey.label(),
     }
 }
 
@@ -216,6 +217,7 @@ fn free_key_hint(provider: Provider) -> &'static str {
     match provider {
         Provider::Groq => "Free key: console.groq.com/keys",
         Provider::Deepgram => "Free key: console.deepgram.com",
+        Provider::Narilabs => "Key: narilabs.com",
     }
 }
 

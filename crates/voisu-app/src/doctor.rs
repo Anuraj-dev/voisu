@@ -620,12 +620,27 @@ fn overlay_readiness_row() -> DoctorRow {
 /// Live per-provider key round trips as structured rows. A wrong key (401/403)
 /// is a hard failure naming the fix; a missing key, quota, throttle, or
 /// unreachable provider is a warning, since none of those is a definitively bad
-/// key; a disabled provider is skipped.
+/// key; a disabled provider is skipped. With `narilabs` on, Nari Labs
+/// transcribes alone, so the Deepgram and Groq rows are skipped unprobed and
+/// only the Nari Labs key is checked.
 fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
     let mut rows = Vec::new();
+    let narilabs = crate::config::narilabs_enabled();
     let deepgram_enabled = crate::config::deepgram_enabled();
-    for provider in [Provider::Deepgram, Provider::Groq] {
+    let providers: &[Provider] = if narilabs {
+        rows.extend(narilabs_skipped_key_rows());
+        &[Provider::Narilabs]
+    } else {
+        &[Provider::Deepgram, Provider::Groq]
+    };
+    for &provider in providers {
         let label = format!("{} key", provider.cli_label());
+        // `voisu setup` stores only the Groq and Deepgram keys.
+        let store_key = if provider == Provider::Narilabs {
+            "run `voisu key set narilabs`"
+        } else {
+            "run `voisu setup`"
+        };
         if provider == Provider::Deepgram && !deepgram_enabled {
             rows.push(
                 DoctorRow::new(
@@ -664,7 +679,10 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
                 match status {
                     ProviderKeyStatus::InvalidKey => {
                         detail = format!("{detail}; {}", provider_free_tier_hint(provider));
-                        row = row.action("run `voisu setup`").fix(DoctorFix::RunSetup);
+                        row = row.action(store_key);
+                        if provider != Provider::Narilabs {
+                            row = row.fix(DoctorFix::RunSetup);
+                        }
                     }
                     ProviderKeyStatus::QuotaExhausted => {
                         detail = format!("{detail}; {}", provider_free_tier_hint(provider));
@@ -694,7 +712,7 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
                 label,
                 ReadinessStatus::Warn,
                 format!(
-                    "not configured — run `voisu setup`; {}",
+                    "not configured — {store_key}; {}",
                     provider_free_tier_hint(provider)
                 ),
             )
@@ -705,25 +723,41 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
             KeyDiagnosis::Locked => DoctorRow::new(
                 label,
                 ReadinessStatus::Warn,
-                "keyring locked — unlock it, or run `voisu setup` to store a key",
+                format!("keyring locked — unlock it, or {store_key} to store a key"),
             )
             .value("keyring locked"),
             KeyDiagnosis::Unavailable => DoctorRow::new(
                 label,
                 ReadinessStatus::Warn,
-                "no desktop keyring available — run `voisu setup` to store a key",
+                format!("no desktop keyring available — {store_key} to store a key"),
             )
             .value("no keyring"),
             KeyDiagnosis::ToolMissing => DoctorRow::new(
                 label,
                 ReadinessStatus::Warn,
-                "secret-tool is not installed — install libsecret-tools, or run `voisu setup`",
+                format!("secret-tool is not installed — install libsecret-tools, or {store_key}"),
             )
             .value("secret-tool missing"),
         };
         rows.push(row);
     }
     rows
+}
+
+/// The Deepgram and Groq rows while Nari Labs transcribes alone: neither key
+/// is used, so neither is probed and a missing one is not a warning.
+fn narilabs_skipped_key_rows() -> Vec<DoctorRow> {
+    [Provider::Deepgram, Provider::Groq]
+        .into_iter()
+        .map(|provider| {
+            DoctorRow::new(
+                format!("{} key", provider.cli_label()),
+                ReadinessStatus::Skip,
+                "Nari Labs is on and transcribes alone; run `voisu narilabs off` to use Groq and Deepgram",
+            )
+            .value("not used")
+        })
+        .collect()
 }
 
 #[cfg(test)]

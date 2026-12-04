@@ -15,6 +15,7 @@ fn account(provider: Provider) -> &'static str {
     match provider {
         Provider::Groq => "groq-api-key",
         Provider::Deepgram => "deepgram-api-key",
+        Provider::Narilabs => "narilabs-api-key",
     }
 }
 

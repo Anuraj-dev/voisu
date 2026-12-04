@@ -94,7 +94,10 @@ impl CloudHost for WindowsCloudHost {
         match (&self.recording_keys, provider) {
             (Some(keys), Provider::Deepgram) => Ok(keys.deepgram.clone()),
             (Some(keys), Provider::Groq) => Ok(keys.groq.clone()),
-            (None, provider) => CredentialManagerStore.load(provider),
+            // Nari Labs is a Linux-only test path; Windows never asks for it.
+            (None, provider) | (Some(_), provider @ Provider::Narilabs) => {
+                CredentialManagerStore.load(provider)
+            }
         }
     }
 
