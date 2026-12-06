@@ -8,13 +8,27 @@
 //
 // Matching ignores case, punctuation and whitespace. An echo is a run of
 // prompt terms that follow each other in the item with nothing but
-// punctuation between them, in prompt order (terms may be skipped). A run is
-// dropped only when it is long enough that real speech would not produce it:
-// see `ECHO_MIN_WEIGHT`.
+// punctuation between them, in prompt order (terms may be skipped). To avoid
+// deleting spoken lists inside real sentences (e.g. "Compare Claude Code,
+// Codex, OpenAI, Anthropic, GPT today."), a run is dropped only when one of
+// three conditions holds:
+// - it is the entire item and matches every term of a multi-term glossary;
+// - it reaches `ECHO_MIN_WEIGHT` and is isolated as its own block (both sides
+//   are either an item edge or separated from neighboring words by a sentence
+//   boundary: `.`, `!`, `?`, or `\n`); or
+// - it is a long read-back: at least `ECHO_MIN_WEIGHT` terms matching the
+//   entire glossary, or at least `ECHO_LONG_MIN_WEIGHT` terms covering more than
+//   half the glossary, which is far longer than any spoken list even without a
+//   sentence boundary before or after it.
 
-/// A run of at least this many dictionary terms is an echo. Real speech that
-/// names one or two dictionary words, or even a short list of them, stays.
+/// A run of at least this many dictionary terms is an echo when isolated at
+/// item edges or sentence boundaries. Real speech that names a short list
+/// inside a sentence stays.
 const ECHO_MIN_WEIGHT: usize = 5;
+
+/// A run at least this heavy that also covers most of the glossary is an echo
+/// even when adjacent speech has no sentence boundary between them.
+const ECHO_LONG_MIN_WEIGHT: usize = 2 * ECHO_MIN_WEIGHT;
 
 /// What the item is checked against, built once per Recording.
 #[derive(Default)]
@@ -32,10 +46,15 @@ struct EchoTerm {
     weight: usize,
 }
 
-/// A maximal run of letters and digits in the item, with its byte offset.
+/// A maximal run of letters and digits in the item, with its byte span.
 struct Token {
     start: usize,
+    end: usize,
     normalized: String,
+}
+
+fn has_sentence_boundary(gap: &str) -> bool {
+    gap.chars().any(|c| matches!(c, '.' | '!' | '?' | '\n'))
 }
 
 fn normalize(text: &str) -> String {
@@ -50,13 +69,14 @@ fn tokens(text: &str) -> Vec<Token> {
     let mut current: Option<Token> = None;
     for (index, c) in text.char_indices() {
         if c.is_alphanumeric() {
-            current
-                .get_or_insert_with(|| Token {
-                    start: index,
-                    normalized: String::new(),
-                })
-                .normalized
-                .extend(c.to_lowercase());
+            let char_end = index + c.len_utf8();
+            let token = current.get_or_insert_with(|| Token {
+                start: index,
+                end: char_end,
+                normalized: String::new(),
+            });
+            token.end = char_end;
+            token.normalized.extend(c.to_lowercase());
         } else if let Some(token) = current.take() {
             tokens.push(token);
         }
@@ -135,6 +155,34 @@ impl PromptEcho {
         (position, weight, glossary)
     }
 
+    /// Whether a matched run `at..end` is a prompt echo rather than spoken words.
+    fn is_echo_run(
+        &self,
+        item: &str,
+        tokens: &[Token],
+        at: usize,
+        end: usize,
+        weight: usize,
+        glossary: usize,
+    ) -> bool {
+        // The whole item reading back every glossary term is an echo even when
+        // the glossary is shorter than the weight threshold.
+        let whole_glossary = at == 0
+            && end == tokens.len()
+            && self.glossary_terms >= 2
+            && glossary == self.glossary_terms;
+        let bounded_before =
+            at == 0 || has_sentence_boundary(&item[tokens[at - 1].end..tokens[at].start]);
+        let bounded_after = end == tokens.len()
+            || has_sentence_boundary(&item[tokens[end - 1].end..tokens[end].start]);
+        let isolated_echo = weight >= ECHO_MIN_WEIGHT && bounded_before && bounded_after;
+        let long_readback = weight >= ECHO_MIN_WEIGHT
+            && self.glossary_terms > 0
+            && (glossary == self.glossary_terms
+                || (weight >= ECHO_LONG_MIN_WEIGHT && glossary > self.glossary_terms / 2));
+        whole_glossary || isolated_echo || long_readback
+    }
+
     /// The item with every prompt echo removed, trimmed. Text that is not an
     /// echo keeps its original casing and punctuation.
     pub(super) fn strip(&self, item: &str) -> String {
@@ -147,13 +195,7 @@ impl PromptEcho {
         let mut at = 0;
         while at < tokens.len() {
             let (end, weight, glossary) = self.run_at(&tokens, at);
-            // The whole item reading back every glossary term is an echo even
-            // when the glossary is shorter than the weight threshold.
-            let whole_glossary = at == 0
-                && end == tokens.len()
-                && self.glossary_terms >= 2
-                && glossary == self.glossary_terms;
-            if end > at && (weight >= ECHO_MIN_WEIGHT || whole_glossary) {
+            if end > at && self.is_echo_run(item, &tokens, at, end, weight, glossary) {
                 let start = tokens[at].start;
                 kept.push_str(&item[copied_from..start]);
                 // Drop the punctuation after the echo too, up to the next word.
@@ -232,6 +274,50 @@ mod tests {
             "Voisu, Hyprland works now."
         );
         assert_eq!(echo.strip("Voisu."), "Voisu.");
+    }
+
+    #[test]
+    fn spoken_lists_in_sentences_are_kept() {
+        for sentence in [
+            "Compare Claude Code, Codex, OpenAI, Anthropic, GPT today.",
+            "I tried Claude Code, Codex, OpenAI, Anthropic, GPT and none worked.",
+            "Claude Code, Codex, OpenAI, Anthropic, GPT are all good options.",
+            "We use Claude, Codex, OpenAI, Anthropic, GPT, LLM tools daily.",
+            "I compared Claude Code, Codex, OpenAI, Anthropic, GPT.",
+            "Wait. Claude Code, Codex, OpenAI, Anthropic, GPT are good.",
+        ] {
+            assert_eq!(echo().strip(sentence), sentence);
+        }
+    }
+
+    #[test]
+    fn isolated_and_long_readbacks_with_speech_are_stripped() {
+        assert_eq!(
+            echo().strip(
+                "First sentence. qwen, grok, omarchy, shell, MCP, OpenCode. Second sentence."
+            ),
+            "First sentence. Second sentence."
+        );
+        // More than half of the 26-term glossary without a sentence boundary
+        // before speech is still stripped as a long read-back.
+        let partial_long = "Anuraj-dev, qwen, grok, hyprland, omarchy, shell, ollama, MCP, \
+            OpenCode, Antigravity, vidyut, grill-with-docs, unslop, haiku";
+        assert_eq!(
+            echo().strip(&format!("{partial_long} Okay, let's ship it.")),
+            "Okay, let's ship it."
+        );
+        // A compact (>= ECHO_MIN_WEIGHT) glossary echoed in full before speech is
+        // also stripped without a sentence boundary.
+        let compact = PromptEcho::new(
+            "Voisu, Hyprland, omarchy, waybar, Claude Code, Groq, Deepgram",
+            &[],
+        );
+        assert_eq!(
+            compact.strip(
+                "Voisu, Hyprland, omarchy, waybar, Claude Code, Groq, Deepgram So the plan is simple."
+            ),
+            "So the plan is simple."
+        );
     }
 
     #[test]
