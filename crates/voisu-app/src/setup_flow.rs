@@ -326,10 +326,11 @@ pub fn run(q: &mut dyn SetupQuestions, interactive: bool, wizard_only: bool) -> 
     if let Some(HyprlandConfig::CurrentLua(config)) = hyprland_config {
         match q.hyprland(&config) {
             Ok(result) => {
-                let paste = if result.paste_verified {
-                    "your Hyprland paste shortcut is ready"
-                } else {
-                    "no paste shortcut found, so your words stay on the clipboard"
+                let paste = match &result.paste_path {
+                    Some(path) => format!("Paste: {path}"),
+                    None => {
+                        "no paste shortcut found, so your words stay on the clipboard".to_owned()
+                    }
                 };
                 q.say(SETUP_COMPLETE_MESSAGE);
                 q.say(&format!(

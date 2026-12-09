@@ -95,6 +95,9 @@ impl SetupOutcome {
 pub struct HyprlandSetupOutcome {
     pub trigger_key: TriggerKey,
     pub paste_verified: bool,
+    /// Which paste path is active, e.g. "Omarchy Universal paste (...)" or
+    /// "standard Ctrl+V (Ctrl+Shift+V in terminals)". `None` when none.
+    pub paste_path: Option<String>,
 }
 
 /// Desktop seams for the Hyprland setup orchestrator. The provider wizard
@@ -139,7 +142,9 @@ pub fn run_hyprland_setup(
 ) -> Result<HyprlandSetupOutcome, String> {
     actions.select_clipboard_delivery()?;
     let trigger_key = actions.install_trigger_binding(config)?;
-    let paste_verified = actions.discover_paste_action().is_some();
+    let paste_path = actions
+        .discover_paste_action()
+        .map(|action| action.path_label());
     // Service installation can restart an already-running daemon. Keep it
     // after every setup write and the compositor reload, so no restart can
     // boot the daemon with stale Delivery or Trigger Key settings.
@@ -148,7 +153,8 @@ pub fn run_hyprland_setup(
     actions.verify_delivery_backend()?;
     Ok(HyprlandSetupOutcome {
         trigger_key,
-        paste_verified,
+        paste_verified: paste_path.is_some(),
+        paste_path,
     })
 }
 
@@ -1094,6 +1100,7 @@ mod tests {
 
         assert_eq!(result.trigger_key, crate::hyprland_bindings::CAPS_LOCK);
         assert!(result.paste_verified);
+        assert_eq!(result.paste_path.as_deref(), Some("SUPER + V"));
         assert_eq!(
             actions.events,
             vec![
@@ -1119,6 +1126,7 @@ mod tests {
             .expect("clipboard-only setup should complete");
 
         assert!(!result.paste_verified);
+        assert_eq!(result.paste_path, None);
         assert_eq!(actions.events.last(), Some(&"verify-delivery"));
     }
 

@@ -413,7 +413,7 @@ fn delivery_row(
         (PasteBackend::Hyprland, _) => DoctorRow::new(
             LABEL,
             ReadinessStatus::Pass,
-            "Voisu presses your Hyprland paste shortcut after copying",
+            "Voisu presses a paste shortcut in Hyprland after copying",
         )
         .value(match readiness.paste_shortcut.as_deref() {
             Some(shortcut) => format!("paste · {shortcut}"),
