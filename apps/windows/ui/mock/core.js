@@ -76,7 +76,7 @@ const state = {
   instantFailure: screen === 'instant-failed' ? { reason: failure, message: FAILURES[failure] } : null,
   instantFailureMessages: Object.values(FAILURES),
   autostart: true,
-  version: '1.6.0',
+  version: '1.7.0',
   autoPaste: true,
   overlayPosition: null,
   overlayMoving: false,
@@ -117,7 +117,7 @@ const state = {
       ]
     : null,
   // A fresh install has seen nothing; `updated` last saw 1.5.0.
-  seenVersion: inSetup ? null : screen === 'updated' ? '1.5.0' : '1.6.0',
+  seenVersion: inSetup ? null : screen === 'updated' ? '1.5.0' : '1.7.0',
   starPrompt: true,
   // `star` shows the banner; `star-closed` is after its × (Settings still
   // carries the Support card, as on every screen).

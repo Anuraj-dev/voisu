@@ -1,6 +1,6 @@
 [
   {
-    "version": "1.6.0",
+    "version": "1.7.0",
     "date": "2026-12-09",
     "items": [
       { "kind": "new", "text": "Instant: a faster Cloud model with one Nari Labs key. Text comes in about 0.4 s, though it misses more names and jargon. Accurate stays the default.", "action": "try-instant" }
