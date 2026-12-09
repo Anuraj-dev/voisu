@@ -227,15 +227,11 @@ pub fn execute(job: Job, replies: &Sender<Reply>) {
             },
             &[Refresh::Settings],
         )),
-        Job::SetTranscriber(transcriber) => send(applied_setting(
-            config::set_transcriber(transcriber),
-            format!("Transcriber set to {}.", transcriber.label()),
-            "Restart Voisu to apply.",
-            &[
-                Refresh::Settings,
-                Refresh::Doctor,
-                Refresh::PendingRestart(SettingsRow::Transcriber),
-            ],
+        Job::SetCloudModel(model) => send(applied_setting(
+            config::set_cloud_model(model),
+            format!("Cloud model set to {}.", model.label()),
+            "Your next Recording uses it.",
+            &[Refresh::Settings, Refresh::Doctor],
         )),
         Job::SetStarPrompt(on) => send(applied_setting(
             config::set_switch(config::Switch::StarPrompt, on),
@@ -300,7 +296,7 @@ fn load_settings() -> SettingsSnapshot {
         rendering: config::rendering_policy(),
         tone: config::tone(),
         deepgram: config::deepgram_enabled(),
-        transcriber: config::transcriber(),
+        cloud_model: config::cloud_model(),
         local_idle_unload: config::local_idle_unload(),
         local_device: config::local_device(),
         local_model: config::local_model(),
@@ -501,10 +497,10 @@ fn close_star() -> Reply {
 
 /// Setup has not run when Cloud mode has no key stored for either Provider. A
 /// locked or missing keyring is a different problem, and the doctor reports it.
-/// With a non-default transcriber neither key is used; the doctor reports that
-/// Provider's key instead.
+/// On Instant neither key is used; the doctor reports the Nari Labs key
+/// instead.
 fn setup_needed() -> bool {
-    if crate::local_setup::is_local_mode() || config::transcriber() != config::Transcriber::Default
+    if crate::local_setup::is_local_mode() || config::cloud_model() != config::CloudModel::Accurate
     {
         return false;
     }

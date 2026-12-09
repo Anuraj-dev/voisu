@@ -35,8 +35,7 @@ impl ProviderHttpClient {
     }
 
     /// The endpoint used for the cheapest authenticated round trip per provider.
-    /// `None` for Nari Labs and AssemblyAI, whose keys are probed over their
-    /// realtime websockets.
+    /// `None` for Nari Labs, whose key is probed over its realtime websocket.
     fn probe_request(provider: Provider) -> Option<ProviderHttpRequest> {
         match provider {
             Provider::Groq => Some(ProviderHttpRequest {
@@ -47,31 +46,26 @@ impl ProviderHttpClient {
                 url: "https://api.deepgram.com/v1/projects",
                 authorization_scheme: "Token",
             }),
-            Provider::Narilabs | Provider::AssemblyAi => None,
+            Provider::Narilabs => None,
         }
     }
 
     /// Performs a live credential round trip and classifies the outcome. A
     /// transport failure (curl missing, timeout, connection refused) is a
     /// transient `Unreachable`, never a wrong-key verdict. Tests bypass the
-    /// network via `VOISU_TEST_AUTH_{GROQ,DEEPGRAM,NARILABS,ASSEMBLYAI}` (see
+    /// network via `VOISU_TEST_AUTH_{GROQ,DEEPGRAM,NARILABS}` (see
     /// `controlled_key_status`).
     pub async fn check(&self, provider: Provider, credential: Credential) -> ProviderKeyStatus {
         let controlled = match provider {
             Provider::Groq => std::env::var_os("VOISU_TEST_AUTH_GROQ"),
             Provider::Deepgram => std::env::var_os("VOISU_TEST_AUTH_DEEPGRAM"),
             Provider::Narilabs => std::env::var_os("VOISU_TEST_AUTH_NARILABS"),
-            Provider::AssemblyAi => std::env::var_os("VOISU_TEST_AUTH_ASSEMBLYAI"),
         };
         if let Some(mode) = controlled {
             return controlled_key_status(&mode.to_string_lossy());
         }
         let Some(request) = Self::probe_request(provider) else {
-            return if provider == Provider::AssemblyAi {
-                assemblyai_key_status(credential).await
-            } else {
-                narilabs_key_status(credential).await
-            };
+            return narilabs_key_status(credential).await;
         };
         match self.authenticated_status(credential, request).await {
             Ok(probe) => ProviderKeyStatus::classify(probe.status, probe.retry_after),

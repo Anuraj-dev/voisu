@@ -196,7 +196,6 @@ Fun-ASR-Nano GGUF hashes, Fun-ASR-Nano-2512-hf `model.safetensors` SHA-256 `1bbb
 | `groq-whisper-large-v3`, `groq-whisper-large-v3-turbo` | `GROQ_API_KEY` |
 | `deepgram-nova-3` (prerecorded endpoint, not streaming latency) | `DEEPGRAM_API_KEY` |
 | `elevenlabs-scribe-v2` | `ELEVENLABS_API_KEY` |
-| `assemblyai-universal`, `assemblyai-universal-3-5-pro` (upload, create, poll; latency is the total) | `ASSEMBLYAI_API_KEY` |
 | `cloudflare-whisper-large-v3-turbo` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
 
 ```sh

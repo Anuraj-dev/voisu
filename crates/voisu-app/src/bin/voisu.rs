@@ -2,14 +2,16 @@ use std::io::{Read, Write};
 use std::process::ExitCode;
 
 use voisu_app::config::{
-    DeliveryMode, RenderingPolicy, StoredDelivery, Switch, Tone, Transcriber, WritingMode,
+    CloudModel, DeliveryMode, RenderingPolicy, StoredDelivery, Switch, Tone, WritingMode,
 };
 use voisu_app::doctor::DoctorRow;
 use voisu_app::service::{UserServiceAction, manage_user_service};
+use voisu_app::setup::KeyValidator;
 use voisu_app::system::{ProviderHttpClient, SecretToolStore};
 use voisu_core::{
     AsrMode, BoundaryError, BoundaryFuture, BoundaryKind, Command, Credential, ExportCorrelationId,
-    Provider, ProviderAuthenticator, ReadinessStatus, ReplayFixturePath, Response, SecretStore,
+    NarilabsFailure, Provider, ProviderAuthenticator, ReadinessStatus, ReplayFixturePath, Response,
+    SecretStore,
 };
 
 enum CliAction {
@@ -22,7 +24,7 @@ enum CliAction {
     KeyCheck(Provider),
     SetDeepgram(bool),
     Switch(Switch, Option<bool>),
-    Transcriber(Option<Transcriber>),
+    CloudModel(Option<CloudModel>),
     LocalUnload(Option<Option<std::time::Duration>>),
     LocalDevice(Option<voisu_app::config::LocalDevice>),
     LocalModel(Option<voisu_app::config::LocalModel>),
@@ -69,7 +71,7 @@ fn main() -> ExitCode {
         Ok(CliAction::KeyCheck(provider)) => key_check(provider),
         Ok(CliAction::SetDeepgram(enabled)) => set_deepgram(enabled),
         Ok(CliAction::Switch(switch, state)) => switch_command(switch, state),
-        Ok(CliAction::Transcriber(transcriber)) => transcriber_command(transcriber),
+        Ok(CliAction::CloudModel(model)) => cloud_model_command(model),
         Ok(CliAction::LocalUnload(after)) => local_unload(after),
         Ok(CliAction::LocalDevice(device)) => local_device(device),
         Ok(CliAction::LocalModel(setting)) => local_tier(setting),
@@ -291,7 +293,7 @@ const DOCTOR_VALUE_WIDTH: usize = 20;
 
 /// Print every doctor check as one terse line. A runnable action prints on its
 /// own indented line only on FAIL; WARN and OFF keep to one line, with any
-/// guidance behind --verbose.
+/// guidance behind --verbose. A row's note always prints beneath it.
 fn print_doctor_rows(rows: &[DoctorRow], verbose: bool) {
     for row in rows {
         let value = row.value.as_deref().unwrap_or("");
@@ -307,6 +309,9 @@ fn print_doctor_rows(rows: &[DoctorRow], verbose: bool) {
             && let Some(action) = &row.action
         {
             println!("    {action}");
+        }
+        if let Some(note) = &row.note {
+            println!("    {note}");
         }
         if verbose {
             println!("    ({})", row.detail);
@@ -422,33 +427,34 @@ fn switch_command(switch: Switch, state: Option<bool>) -> ExitCode {
     }
 }
 
-/// Shows or sets the cloud transcriber. The daemon reads it at start, so a
-/// change needs a restart.
-fn transcriber_command(transcriber: Option<Transcriber>) -> ExitCode {
-    let meaning = |transcriber: Transcriber| match transcriber.single_provider() {
-        None => "cloud Recordings use Groq and Deepgram".to_owned(),
-        Some(provider) => format!(
-            "for testing: {} alone transcribes cloud Recordings; no Groq, Deepgram or Intent Reconstruction",
-            provider.cli_label()
-        ),
-    };
-    let Some(transcriber) = transcriber else {
-        let transcriber = voisu_app::config::transcriber();
-        println!(
-            "Transcriber: {} ({})",
-            transcriber.as_str(),
-            meaning(transcriber)
-        );
+/// Shows or sets the Cloud model. The daemon reads it when each Recording
+/// starts, so a change applies to the next Recording without a restart.
+/// Instant commits only once a saved Nari Labs key passes a live check.
+fn cloud_model_command(model: Option<CloudModel>) -> ExitCode {
+    let Some(model) = model else {
+        let model = voisu_app::config::cloud_model();
+        println!("Cloud model: {}", model.label());
+        println!("{}", model.subtitle());
         return ExitCode::SUCCESS;
     };
-    match voisu_app::config::set_transcriber(transcriber) {
+    if model == CloudModel::Instant {
+        let hint = "Instant needs a Nari Labs key. Add one: voisu key set narilabs \
+                    (get it at app.narilabs.com/keys)";
+        let Ok(credential) = SecretToolStore.load(Provider::Narilabs) else {
+            return fail(1, hint);
+        };
+        let status = voisu_app::setup::LiveKeyValidator.validate(Provider::Narilabs, &credential);
+        if let Some(failure) = NarilabsFailure::from_key_status(status) {
+            eprintln!("{}", failure.key_check_message());
+            return fail(1, hint);
+        }
+    }
+    match voisu_app::config::set_cloud_model(model) {
         Ok(_) => {
             println!(
-                "Transcriber set to {} ({}).",
-                transcriber.as_str(),
-                meaning(transcriber)
+                "Cloud model set to {}. Your next Recording uses it.",
+                model.label()
             );
-            println!("Restart Voisu to use it: voisu service restart");
             ExitCode::SUCCESS
         }
         Err(message) => fail(4, &message),
@@ -822,6 +828,16 @@ fn key_check(provider: Provider) -> ExitCode {
         Ok(credential) => credential,
         Err(error) => return fail(4, error.public_message()),
     };
+    if provider == Provider::Narilabs {
+        let status = voisu_app::setup::LiveKeyValidator.validate(provider, &credential);
+        return match NarilabsFailure::from_key_status(status) {
+            None => {
+                println!("{} key works", provider.cli_label());
+                ExitCode::SUCCESS
+            }
+            Some(failure) => fail(4, failure.key_check_message()),
+        };
+    }
     let mut authenticator = ProviderHttpClient;
     match block_on(ProviderAuthenticator::verify(
         &mut authenticator,
@@ -841,7 +857,7 @@ fn key_check(provider: Provider) -> ExitCode {
 /// to completion with a minimal current-thread Tokio runtime.
 fn block_on<T>(future: BoundaryFuture<'_, T>) -> Result<T, BoundaryError> {
     tokio::runtime::Builder::new_current_thread()
-        .enable_time()
+        .enable_all()
         .build()
         .map_err(|_| {
             BoundaryError::new(BoundaryKind::ProviderAuthentication, "runtime unavailable")
@@ -909,10 +925,9 @@ fn parse_command() -> Result<CliAction, String> {
             Switch::UpdateCheck,
             Some(parse_on_off(state, "update-check")?),
         )),
-        [command] if command == "transcriber" => Ok(CliAction::Transcriber(None)),
-        [command, value] if command == "transcriber" => Ok(CliAction::Transcriber(Some(
-            Transcriber::parse(value)
-                .ok_or("transcriber must be default, narilabs or assemblyai")?,
+        [command] if command == "cloud-model" => Ok(CliAction::CloudModel(None)),
+        [command, value] if command == "cloud-model" => Ok(CliAction::CloudModel(Some(
+            CloudModel::parse(value).ok_or("cloud-model must be accurate or instant")?,
         ))),
         [command] if command == "star" => Ok(CliAction::Star),
         [command] if command == "local-unload" => Ok(CliAction::LocalUnload(None)),
@@ -1069,8 +1084,7 @@ fn parse_provider(value: &str) -> Result<Provider, String> {
         "groq" => Ok(Provider::Groq),
         "deepgram" => Ok(Provider::Deepgram),
         "narilabs" => Ok(Provider::Narilabs),
-        "assemblyai" => Ok(Provider::AssemblyAi),
-        _ => Err("provider must be groq, deepgram, narilabs or assemblyai".to_owned()),
+        _ => Err("provider must be groq, deepgram or narilabs".to_owned()),
     }
 }
 
@@ -1088,13 +1102,13 @@ commands:
   history [--json|--verbose]    list recent Recordings
   export <recording-id>         print one Recording's details for a bug report
   doctor [--verbose|-v]         check that everything works
-  key set <groq|deepgram|narilabs|assemblyai>
+  key set <groq|deepgram|narilabs>
                                 save a key (reads it from standard input)
-  key check <groq|deepgram|narilabs|assemblyai>
+  key check <groq|deepgram|narilabs>
                                 check that a saved key works
   deepgram <on|off>             use Deepgram alongside Groq
-  transcriber [default|narilabs|assemblyai]
-                                Groq and Deepgram, or for testing one provider alone
+  cloud-model [accurate|instant]
+                                Groq and Deepgram, or Nari Labs alone (faster)
   engine <local|cloud>          transcribe on this computer or online
   delivery [paste|copy]         paste the text for you, or only copy it
   writing [clean|exact]         fix grammar and misheard words, or keep your words as spoken

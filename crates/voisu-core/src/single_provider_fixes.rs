@@ -1,5 +1,5 @@
-//! Deterministic fixes for a provider that transcribes alone (Nari Labs or
-//! AssemblyAI), applied to its validated Transcript before local formatting.
+//! Deterministic fixes for a provider that transcribes alone (Nari Labs, the
+//! Instant Cloud model), applied to its validated Transcript before local formatting.
 //! Groq and Deepgram output never passes through here.
 //!
 //! Order: romanize Devanagari first, then spelled digits, then (in the

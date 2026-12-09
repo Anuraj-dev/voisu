@@ -27,7 +27,6 @@ pub mod dpr_local;
 pub mod grammar_http;
 pub mod process;
 
-mod assemblyai;
 mod cleanup;
 mod deepgram;
 mod groq;
@@ -36,7 +35,6 @@ mod prompt_echo;
 mod provider_http;
 mod reconcile;
 
-pub use assemblyai::*;
 pub use cleanup::*;
 pub use deepgram::*;
 pub use groq::*;

@@ -29,6 +29,8 @@ pub struct DoctorRow {
     pub status: ReadinessStatus,
     pub action: Option<String>,
     pub detail: String,
+    /// A short line printed beneath the row whatever its status.
+    pub note: Option<String>,
     /// The fix the TUI can run for this row, if any. Never printed.
     pub fix: Option<DoctorFix>,
 }
@@ -49,6 +51,7 @@ impl DoctorRow {
             status,
             action: None,
             detail: detail.into(),
+            note: None,
             fix: None,
         }
     }
@@ -86,6 +89,7 @@ pub fn collect_rows() -> Vec<DoctorRow> {
             status: finding.status,
             action: finding.action,
             detail: finding.detail,
+            note: None,
             fix: None,
         })
         .collect();
@@ -620,12 +624,13 @@ fn overlay_readiness_row() -> DoctorRow {
 /// Live per-provider key round trips as structured rows. A wrong key (401/403)
 /// is a hard failure naming the fix; a missing key, quota, throttle, or
 /// unreachable provider is a warning, since none of those is a definitively bad
-/// key; a disabled provider is skipped. With a non-default transcriber, that
-/// Provider transcribes alone, so the Deepgram and Groq rows are skipped
-/// unprobed and only its key is checked.
+/// key; a disabled provider is skipped. They follow a Cloud model row. On
+/// Instant, Nari Labs transcribes alone, so the Deepgram and Groq rows are
+/// skipped unprobed and only its key is checked.
 fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
-    let mut rows = Vec::new();
-    let single = crate::config::transcriber().single_provider();
+    let model = crate::config::cloud_model();
+    let mut rows = vec![cloud_model_row(model)];
+    let single = model.single_provider();
     let deepgram_enabled = crate::config::deepgram_enabled();
     let providers = match single {
         Some(provider) => {
@@ -744,6 +749,19 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
     rows
 }
 
+/// Which Cloud model the next Recording uses. Accurate points at Instant.
+fn cloud_model_row(model: crate::config::CloudModel) -> DoctorRow {
+    let row =
+        DoctorRow::new("Cloud model", ReadinessStatus::Pass, model.subtitle()).value(model.label());
+    match model {
+        crate::config::CloudModel::Accurate => DoctorRow {
+            note: Some("(Instant also available: voisu cloud-model instant)".to_owned()),
+            ..row
+        },
+        crate::config::CloudModel::Instant => row,
+    }
+}
+
 /// The Deepgram and Groq rows while `single` transcribes alone: neither key
 /// is used, so neither is probed and a missing one is not a warning.
 fn single_provider_skipped_key_rows(single: Provider) -> Vec<DoctorRow> {
@@ -754,7 +772,7 @@ fn single_provider_skipped_key_rows(single: Provider) -> Vec<DoctorRow> {
                 format!("{} key", provider.cli_label()),
                 ReadinessStatus::Skip,
                 format!(
-                    "{} transcribes alone; run `voisu transcriber default` to use Groq and Deepgram",
+                    "Instant uses {} alone; run `voisu cloud-model accurate` to use Groq and Deepgram",
                     single.cli_label()
                 ),
             )

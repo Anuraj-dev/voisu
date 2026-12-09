@@ -442,7 +442,6 @@ fn provider_name(provider: Provider) -> &'static str {
         Provider::Deepgram => "deepgram",
         Provider::Groq => "groq",
         Provider::Narilabs => "narilabs",
-        Provider::AssemblyAi => "assemblyai",
     }
 }
 

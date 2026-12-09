@@ -4,7 +4,7 @@
 //! Reads a `tools/local-asr/cloud_bench.py` RUN json on stdin and writes the
 //! same json to stdout with each row's `text` passed through
 //! `voisu_core::apply_single_provider_fixes`, the function the daemon runs on
-//! a Nari Labs or AssemblyAI Transcript before formatting. Rows whose `text`
+//! a Nari Labs Transcript before formatting. Rows whose `text`
 //! is not a string are left alone. Object keys come out sorted. A summary
 //! (rows, rows changed, slowest row) goes to stderr.
 //!

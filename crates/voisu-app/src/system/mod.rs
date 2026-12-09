@@ -50,10 +50,10 @@ use crate::secret_file::{FileSecretStore, RemoveError};
 // every existing `voisu_app::system::Item` path keeps working.
 use voisu_cloud::process::*;
 pub use voisu_cloud::{
-    AssemblyAiProvider, AuthProbe, CleanupSupervisor, CloudHost, DEFAULT_GROQ_RECONCILIATION_MODEL,
-    DeepgramProvider, GroqProvider, GroqReconciliationModel, INTENT_RECONSTRUCTION_DEADLINE,
-    MergeResultValidator, NarilabsProvider, ProviderHttpClient, ProviderHttpRequest,
-    RECONCILIATION_DEADLINE, ReapTask, install_crypto_provider,
+    AuthProbe, CleanupSupervisor, CloudHost, DEFAULT_GROQ_RECONCILIATION_MODEL, DeepgramProvider,
+    GroqProvider, GroqReconciliationModel, INTENT_RECONSTRUCTION_DEADLINE, MergeResultValidator,
+    NarilabsProvider, ProviderHttpClient, ProviderHttpRequest, RECONCILIATION_DEADLINE, ReapTask,
+    install_crypto_provider,
 };
 
 pub const CAPTURE_FINALIZE_DEADLINE: Duration = PROCESS_DEADLINE;

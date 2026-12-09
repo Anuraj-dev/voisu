@@ -101,6 +101,9 @@ pub use prompt_rendering::{
 
 mod dictation_grammar;
 
+mod cloud_model;
+pub use cloud_model::{CloudModel, INSTANT_KEY_PROMPT, NarilabsFailure};
+
 mod devanagari;
 mod single_provider_fixes;
 pub use single_provider_fixes::apply_single_provider_fixes;
@@ -897,13 +900,9 @@ impl CapturedAudio {
 pub enum Provider {
     Deepgram,
     Groq,
-    /// Nari Labs realtime speech-to-text. Opt-in for testing: while
-    /// `transcriber = "narilabs"` it is the only transcript Provider.
+    /// Nari Labs realtime speech-to-text. The Instant Cloud model
+    /// (`cloud_model = "instant"`) makes it the only transcript Provider.
     Narilabs,
-    /// AssemblyAI Universal Streaming. Opt-in for testing: while
-    /// `transcriber = "assemblyai"` it is the only transcript Provider.
-    #[serde(rename = "assemblyai")]
-    AssemblyAi,
 }
 
 impl Provider {
@@ -912,7 +911,6 @@ impl Provider {
             Self::Deepgram => "Deepgram",
             Self::Groq => "Groq",
             Self::Narilabs => "Nari Labs",
-            Self::AssemblyAi => "AssemblyAI",
         }
     }
 
@@ -921,7 +919,6 @@ impl Provider {
             Self::Deepgram => "VOISU_DEEPGRAM_API_KEY",
             Self::Groq => "VOISU_GROQ_API_KEY",
             Self::Narilabs => "VOISU_NARILABS_API_KEY",
-            Self::AssemblyAi => "VOISU_ASSEMBLYAI_API_KEY",
         }
     }
 
@@ -930,7 +927,6 @@ impl Provider {
             Self::Deepgram => "deepgram",
             Self::Groq => "groq",
             Self::Narilabs => "narilabs",
-            Self::AssemblyAi => "assemblyai",
         }
     }
 }
@@ -1225,9 +1221,6 @@ pub fn provider_free_tier_hint(provider: Provider) -> &'static str {
         Provider::Narilabs => {
             "Nari Labs bills qwen3-asr at $0.06 per audio hour; create a key at https://app.narilabs.com/keys"
         }
-        Provider::AssemblyAi => {
-            "AssemblyAI bills streaming by session time; create a key at https://www.assemblyai.com/dashboard/api-keys"
-        }
     }
 }
 
@@ -1456,8 +1449,6 @@ pub enum TranscriptSelection {
     SourceDeepgram,
     SourceGroq,
     SourceNarilabs,
-    #[serde(rename = "source_assemblyai")]
-    SourceAssemblyAi,
 }
 
 impl TranscriptSelection {
@@ -1466,7 +1457,6 @@ impl TranscriptSelection {
             Provider::Deepgram => Self::SourceDeepgram,
             Provider::Groq => Self::SourceGroq,
             Provider::Narilabs => Self::SourceNarilabs,
-            Provider::AssemblyAi => Self::SourceAssemblyAi,
         }
     }
 }
@@ -2057,7 +2047,6 @@ impl<M: ReconciliationModel> TranscriptDecisionPipeline<M> {
                         Provider::Deepgram => TranscriptSelection::SourceDeepgram,
                         Provider::Groq => TranscriptSelection::NearIdenticalGroq,
                         Provider::Narilabs => TranscriptSelection::SourceNarilabs,
-                        Provider::AssemblyAi => TranscriptSelection::SourceAssemblyAi,
                     },
                     validation_reason: format!(
                         "near-identical Source Transcripts passed validation; {evidence}"
@@ -4316,8 +4305,8 @@ impl ProviderCoordinator {
 
     pub async fn stream_audio(&mut self, chunk: AudioChunk) -> Result<(), BoundaryError> {
         // Attribute by each stream's own Provider, not by slot: the second
-        // slot carries the chosen single Provider (Nari Labs or AssemblyAI)
-        // instead of Groq while the transcriber is not the default.
+        // slot carries Nari Labs instead of Groq while the Cloud model is
+        // Instant.
         let slots = [
             self.streams.deepgram.provider(),
             self.streams.groq.provider(),

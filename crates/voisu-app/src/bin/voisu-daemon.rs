@@ -20,7 +20,7 @@ use voisu_app::asr_mode;
 use voisu_app::asr_mode_queue::AsrModeQueue;
 use voisu_app::audio_level::{LevelRegistry, LevelRing};
 use voisu_app::cloud_ownership;
-use voisu_app::config::{DeliveryMode, RenderingPolicy, Tone, WritingMode};
+use voisu_app::config::{CloudModel, DeliveryMode, RenderingPolicy, Tone, WritingMode};
 use voisu_app::daemon_lock::SingleInstance;
 use voisu_app::dpr_cloud::DprCloudClient;
 use voisu_app::dpr_pipeline::{
@@ -38,7 +38,7 @@ use voisu_app::smart_writing::{
     final_transform_and_deliver,
 };
 use voisu_app::system::{
-    AssemblyAiProvider, CAPTURE_FINALIZE_DEADLINE, COPY_MODE_REASON, CredentialPreparationOwner,
+    CAPTURE_FINALIZE_DEADLINE, COPY_MODE_REASON, CredentialPreparationOwner,
     DIAGNOSTIC_RESPONSE_DEADLINE, DeepgramProvider, FedoraShortcutPortal, GrammarCapability,
     GroqProvider, INTENT_RECONSTRUCTION_DEADLINE, MergeResultValidator, NarilabsProvider,
     PROCESSING_RESPONSE_DEADLINE, PROVIDER_COMPLETION_DEADLINE, PipeWireCapture,
@@ -50,15 +50,16 @@ use voisu_core::{
     CancelRegistry, CaptureLimit, CapturedAudio, Command, DaemonReadiness, DaemonState,
     DeadlineClock, DeliveryAdapter, DeliveryMethod, DeliveryOutcome, DiagnosticPage,
     DiagnosticRecord, DiagnosticStore, DprDiagnostic, EnglishEligibilityOutcome,
-    IntentReconstructionDiagnostic, LifecycleEvidence, LifecycleStage, MergeResult, OverlayEvent,
-    OverlayOutcome, PROTOCOL_VERSION, PasteActionState, PasteBackend, PreparedTranscriptDecision,
-    Provider, ProviderCompletion, ProviderCoordinator, ProviderFailure, ProviderFailureStage,
-    ProviderStream, ProviderStreams, ProviderWordConfidences, ReconciliationKind,
-    ReconciliationModel, ReplayFixturePath, ReplayOutcome, Request, Response, RetentionPolicy,
-    ShortcutPortal, SmartWritingDiagnostic, SourceTranscript, SourceTranscriptRecord, Transcript,
-    TranscriptDecision, TranscriptDecisionPipeline, TranscriptProvider, TranscriptValidator,
-    TriggerKeyBinding, VersionEnvelope, clamp_stored_transcript_text, replay_capture,
-    resolve_session, sanitize_source_transcripts, socket_path, stop_anchored_timings,
+    IntentReconstructionDiagnostic, LifecycleEvidence, LifecycleStage, MergeResult,
+    NarilabsFailure, OverlayEvent, OverlayOutcome, PROTOCOL_VERSION, PasteActionState,
+    PasteBackend, PreparedTranscriptDecision, Provider, ProviderCompletion, ProviderCoordinator,
+    ProviderFailure, ProviderFailureStage, ProviderStream, ProviderStreams,
+    ProviderWordConfidences, ReconciliationKind, ReconciliationModel, ReplayFixturePath,
+    ReplayOutcome, Request, Response, RetentionPolicy, ShortcutPortal, SmartWritingDiagnostic,
+    SourceTranscript, SourceTranscriptRecord, Transcript, TranscriptDecision,
+    TranscriptDecisionPipeline, TranscriptProvider, TranscriptValidator, TriggerKeyBinding,
+    VersionEnvelope, clamp_stored_transcript_text, replay_capture, resolve_session,
+    sanitize_source_transcripts, socket_path, stop_anchored_timings,
 };
 
 const MAX_FRAME_BYTES: u64 = 16 * 1024;
@@ -568,9 +569,12 @@ async fn actor_loop(
     // when OFF (via `voisu deepgram off` or VOISU_DISABLE_DEEPGRAM) the Deepgram
     // adapter is a no-network stand-in so `begin_recording` never opens a Deepgram
     // stream and the completion barrier waits on Groq alone.
-    // With a non-default transcriber, that Provider rides the second slot
-    // alone and Deepgram is the same no-network stand-in as `voisu deepgram off`.
-    let deepgram_enabled = voisu_app::config::deepgram_enabled() && single_provider().is_none();
+    // On Instant, Nari Labs rides the second slot alone and Deepgram is the
+    // same no-network stand-in as `voisu deepgram off`. The Cloud model is
+    // reread at every Cloud admission below, which recomputes this.
+    let deepgram_setting = voisu_app::config::deepgram_enabled();
+    adopt_cloud_model(voisu_app::config::cloud_model());
+    let mut deepgram_enabled = deepgram_setting && single_provider().is_none();
     // Delivery mode was resolved once before the actor started. A running
     // daemon keeps that choice until its next restart.
     // Production adapters are built only at a Recording or replay boundary,
@@ -584,7 +588,7 @@ async fn actor_loop(
     // The processing supervisor cannot inspect task-local provider state after a
     // panic, so retain the providers configured for this Recording beside the
     // actor-owned adapters and pass that list into every supervised stop path.
-    let configured_providers = vec![Provider::Deepgram, second_provider()];
+    let mut configured_providers = vec![Provider::Deepgram, second_provider()];
     let mut validator: Option<Box<dyn TranscriptValidator>> =
         Some(build_validator(controlled, &reaper));
     let mut delivery: Option<Box<dyn DeliveryAdapter>> = Some(initial_delivery);
@@ -840,6 +844,18 @@ async fn actor_loop(
                     ));
                     continue;
                 }
+                // The Cloud model applies from this Recording boundary on. A
+                // change swaps the validator and drops adapters built for the
+                // other model; production adapters are rebuilt per Recording.
+                if admitted_mode == AsrMode::Cloud
+                    && adopt_cloud_model(voisu_app::config::cloud_model())
+                {
+                    deepgram_enabled = deepgram_setting && single_provider().is_none();
+                    configured_providers = vec![Provider::Deepgram, second_provider()];
+                    validator = Some(build_validator(controlled, &reaper));
+                    deepgram = None;
+                    groq = None;
+                }
                 // A single Provider makes no Groq grammar or DPR call; both
                 // stay unconstructed, and network-free formatting still runs.
                 if admitted_mode == AsrMode::Cloud && single_provider().is_some() {
@@ -958,7 +974,6 @@ async fn actor_loop(
                             ));
                             groq = Some(build_groq_provider(
                                 false,
-                                &replay_keyterms,
                                 replay_whisper_prompt.as_ref().clone(),
                                 replay_language.as_ref().clone(),
                                 &reaper,
@@ -973,7 +988,6 @@ async fn actor_loop(
                             ));
                             groq = Some(build_groq_provider(
                                 true,
-                                &replay_keyterms,
                                 replay_whisper_prompt.as_ref().clone(),
                                 replay_language.as_ref().clone(),
                                 &reaper,
@@ -1076,7 +1090,6 @@ async fn actor_loop(
                             ));
                             groq = Some(build_groq_provider(
                                 false,
-                                &session_keyterms,
                                 session_whisper_prompt,
                                 transcription_language,
                                 &reaper,
@@ -1093,7 +1106,6 @@ async fn actor_loop(
                             ));
                             groq = Some(build_groq_provider(
                                 true,
-                                &session_keyterms,
                                 session_whisper_prompt,
                                 transcription_language.clone(),
                                 &reaper,
@@ -2227,25 +2239,40 @@ fn build_deepgram_provider(
     }
 }
 
-/// The `transcriber` setting, read once at daemon start like the Deepgram
-/// toggle. A process static so the filesystem-free rebuild tails can consult
-/// it; the actor reads it before its first Recording.
-static TRANSCRIBER: std::sync::OnceLock<voisu_app::config::Transcriber> =
-    std::sync::OnceLock::new();
+/// The Cloud model of the current (or last) Cloud Recording, as an index into
+/// `CloudModel::ALL`. The actor sets it from the config file when it admits a
+/// Cloud Recording or replay, so a change applies at the next Recording
+/// boundary. Admission happens only from Idle, so at most one Recording is in
+/// flight and every reader during it, including the filesystem-free rebuild
+/// tails, sees the model it started with.
+static CLOUD_MODEL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// The Provider that transcribes alone (Nari Labs or AssemblyAI), or `None`
-/// for Groq and Deepgram.
+fn cloud_model() -> CloudModel {
+    CloudModel::ALL
+        .get(CLOUD_MODEL.load(std::sync::atomic::Ordering::SeqCst))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Makes `model` this Recording's Cloud model. Returns whether it changed.
+fn adopt_cloud_model(model: CloudModel) -> bool {
+    let index = CloudModel::ALL
+        .iter()
+        .position(|candidate| *candidate == model)
+        .unwrap_or_default();
+    CLOUD_MODEL.swap(index, std::sync::atomic::Ordering::SeqCst) != index
+}
+
+/// The Provider that transcribes alone (Nari Labs on Instant), or `None` for
+/// Groq and Deepgram on Accurate.
 fn single_provider() -> Option<Provider> {
-    TRANSCRIBER
-        .get_or_init(voisu_app::config::transcriber)
-        .single_provider()
+    cloud_model().single_provider()
 }
 
 /// The Local speech check (Silero VAD) on a Cloud Recording. Groq and
 /// Deepgram have their own no-speech handling; a provider running alone does
 /// not: given room noise the capture's energy gate let through, Nari Labs
-/// reads its session prompt back as the transcript, and AssemblyAI would bill
-/// a session for nothing. A refusal ends the Recording the way a silent one
+/// reads its session prompt back as the transcript. A refusal ends the Recording the way a silent one
 /// always has.
 async fn heard_speech(audio: &CapturedAudio) -> bool {
     let pcm = audio.pcm_s16le_mono_16khz().to_vec();
@@ -2268,7 +2295,27 @@ async fn heard_speech(audio: &CapturedAudio) -> bool {
     check.has_speech
 }
 
-/// The Provider in the second slot: the single transcriber, else Groq.
+/// On Instant every provider failure names Nari Labs and one of its three
+/// runtime categories. One without its own category (a deadline, a panicked
+/// stream) reads as unreachable; a rejected key reads as refused.
+fn instant_failure(error: BoundaryError) -> BoundaryError {
+    if single_provider().is_none()
+        || NarilabsFailure::from_runtime_message(error.public_message()).is_some()
+    {
+        return error;
+    }
+    match error.kind() {
+        BoundaryKind::ProviderAuthentication => {
+            error.with_public_message(NarilabsFailure::Rejected.runtime_message())
+        }
+        BoundaryKind::Provider => {
+            error.with_public_message(NarilabsFailure::Unreachable.runtime_message())
+        }
+        _ => error,
+    }
+}
+
+/// The Provider in the second slot: Nari Labs on Instant, else Groq.
 fn second_provider() -> Provider {
     single_provider().unwrap_or(Provider::Groq)
 }
@@ -2290,14 +2337,12 @@ fn build_validator(controlled: bool, reaper: &ProviderReaper) -> Box<dyn Transcr
     }
 }
 
-/// Builds the second-slot provider (Groq, or the single transcriber) from the
+/// Builds the second-slot provider (Groq, or Nari Labs on Instant) from the
 /// same pre-resolved snapshot as Deepgram. Nari Labs takes the dictionary
-/// prompt as its session `prompt`; AssemblyAI takes the Deepgram key terms as
-/// its `keyterms_prompt` and no language. Controlled tests do not issue
-/// requests, so their provider has no prompt.
+/// prompt as its session `prompt`. Controlled tests do not issue requests, so
+/// their provider has no prompt.
 fn build_groq_provider(
     controlled: bool,
-    keyterms: &[String],
     whisper_prompt: String,
     language: String,
     reaper: &ProviderReaper,
@@ -2311,10 +2356,6 @@ fn build_groq_provider(
             reaper.clone(),
             whisper_prompt,
             language,
-        )),
-        Some(Provider::AssemblyAi) => Box::new(AssemblyAiProvider::with_keyterms(
-            reaper.clone(),
-            keyterms.to_vec(),
         )),
         _ => Box::new(GroqProvider::with_prompt_and_language(
             reaper.clone(),
@@ -2775,6 +2816,9 @@ async fn process_recording(
         let english_eligible =
             languages.english_eligibility() == EnglishEligibilityOutcome::Eligible;
         let grammar_enabled = writing_mode == WritingMode::Smart && grammar_adapter.is_some();
+        // DPR reads Groq and Deepgram source evidence; a provider running
+        // alone gets the network-free formatting instead.
+        let dpr_enabled = dpr_enabled && single_provider().is_none();
         let dpr_owns_formatting = dpr_enabled && english_eligible;
         let grammar_credential_needed =
             grammar_enabled && (!dpr_owns_formatting || voisu_app::config::qwen_format_enabled());
@@ -2789,7 +2833,8 @@ async fn process_recording(
                 grammar_credential_needed || dpr_credential_needed,
                 &reaper,
             )
-            .await?;
+            .await
+            .map_err(instant_failure)?;
         provider_failures = completed.provider_failures;
         evidence.provider_timings_ms = completed.timings_ms;
         // Hand the validator the word-level confidence evidence the providers
@@ -3638,7 +3683,6 @@ fn rebuild_replay_adapters(
     } else {
         build_groq_provider(
             false,
-            keyterms,
             whisper_prompt.to_owned(),
             language.to_owned(),
             reaper,
@@ -4571,7 +4615,6 @@ impl ControlledProvider {
             Provider::Deepgram => "VOISU_TEST_DEEPGRAM_DELAY_MS",
             Provider::Groq => "VOISU_TEST_GROQ_DELAY_MS",
             Provider::Narilabs => "VOISU_TEST_NARILABS_DELAY_MS",
-            Provider::AssemblyAi => "VOISU_TEST_ASSEMBLYAI_DELAY_MS",
         };
         let delay = if std::env::var_os(provider_delay_name).is_some() {
             env_millis(provider_delay_name)
@@ -4600,7 +4643,6 @@ impl ControlledProvider {
             Provider::Deepgram => "VOISU_TEST_DEEPGRAM_TRANSCRIPT",
             Provider::Groq => "VOISU_TEST_GROQ_TRANSCRIPT",
             Provider::Narilabs => "VOISU_TEST_NARILABS_TRANSCRIPT",
-            Provider::AssemblyAi => "VOISU_TEST_ASSEMBLYAI_TRANSCRIPT",
         };
         let text = std::env::var(transcript_name)
             .unwrap_or_else(|_| "controlled Source Transcript".to_owned());
