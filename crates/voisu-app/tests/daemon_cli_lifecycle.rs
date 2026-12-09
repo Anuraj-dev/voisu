@@ -13735,10 +13735,7 @@ fn cloud_model_switches_and_refuses_instant_without_a_passing_nari_key() {
         ],
     );
     assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
-    assert_eq!(
-        stderr(&refused),
-        format!("Nari Labs refused this key.\n{hint}")
-    );
+    assert_eq!(stderr(&refused), "Nari Labs refused this key.\n");
     assert_eq!(
         fs::read_to_string(&config_path).unwrap(),
         "transcriber = \"default\"\ntone = \"informal\"\n",
@@ -13875,6 +13872,106 @@ fn a_cloud_model_switch_applies_at_the_next_recording_and_never_mid_recording() 
         "{history}"
     );
     daemon.assert_no_groq_or_deepgram_call("Nari Labs");
+}
+
+/// Going back from Instant to Accurate on a running daemon: the Recording
+/// after the switch runs Groq and Deepgram again, never Nari Labs, and the
+/// Instant Recording before it called neither.
+#[test]
+fn switching_back_to_accurate_makes_the_next_recording_use_groq_and_deepgram() {
+    let runtime = TempDir::new().unwrap();
+    let commands = TempDir::new().unwrap();
+    let config = TempDir::new().unwrap();
+    fs::create_dir_all(config.path().join("voisu")).unwrap();
+    fs::write(
+        config.path().join("voisu").join("config.toml"),
+        "deepgram_enabled = true\nupdate_check = \"off\"\nstar_prompt = \"off\"\n",
+    )
+    .unwrap();
+    write_fake_command(commands.path(), "pw-record", &speech_pw_record());
+    write_fake_command(commands.path(), "wl-copy", "#!/bin/sh\ncat > /dev/null\n");
+    let narilabs = spawn_mock_narilabs_at_free_port("hello from Nari Labs");
+    let narilabs_url = narilabs.url.clone();
+    narilabs.serve(commands.path());
+    let deepgram_endpoint = spawn_mock_deepgram(
+        commands.path(),
+        MockDeepgramBehavior::Finalize("The account is ready."),
+    );
+    let (groq_endpoint, groq_requests, groq_live_requests, groq_server) =
+        local_groq_chunk_server(vec!["The account is ready."]);
+    let path = format!(
+        "{}:{}",
+        commands.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let config_home = config.path().display().to_string();
+    let _daemon = Daemon::start_production_with_env(
+        runtime.path(),
+        &[
+            ("PATH", &path),
+            ("XDG_CONFIG_HOME", &config_home),
+            ("VOISU_DEEPGRAM_API_KEY", "deepgram-controlled-secret"),
+            ("VOISU_GROQ_API_KEY", "controlled-secret"),
+            ("VOISU_NARILABS_API_KEY", "nari-secret"),
+            ("VOISU_DEEPGRAM_TRANSCRIPTION_URL", &deepgram_endpoint),
+            ("VOISU_GROQ_TRANSCRIPTION_URL", &groq_endpoint),
+            ("VOISU_NARILABS_TRANSCRIPTION_URL", &narilabs_url),
+        ],
+    );
+    let switch = |model: &str| {
+        let switched = voisu_isolated(
+            runtime.path(),
+            config.path(),
+            &["cloud-model", model],
+            &[
+                ("VOISU_TEST_SECRET_STORE", "available"),
+                ("VOISU_TEST_STORED_NARILABS_CREDENTIAL", "nari-secret"),
+                ("VOISU_TEST_AUTH_NARILABS", "authorized"),
+            ],
+        );
+        assert!(switched.status.success(), "{}", stderr(&switched));
+    };
+    let record = |closed: &str| {
+        let ready = commands.path().join("pw-record.ready");
+        let _ = fs::remove_file(&ready);
+        assert!(voisu(runtime.path(), "start").status.success());
+        wait_for_marker(commands.path(), "pw-record.ready");
+        let stopped = voisu(runtime.path(), "stop");
+        assert!(stopped.status.success(), "{}", stderr(&stopped));
+        wait_for_marker(commands.path(), closed);
+        ipc_request(runtime.path(), r#"{"version":1,"command":"history"}"#)
+    };
+
+    switch("instant");
+    let instant = record("narilabs.closed");
+    assert_eq!(
+        instant["history"][0]["selection"], "source_narilabs",
+        "{instant}"
+    );
+    assert_eq!(
+        groq_live_requests.load(Ordering::SeqCst),
+        0,
+        "Instant must not call Groq"
+    );
+    assert!(!commands.path().join("deepgram.closed").exists());
+
+    switch("accurate");
+    let accurate = record("deepgram.closed");
+    assert_ne!(
+        accurate["history"][0]["selection"], "source_narilabs",
+        "{accurate}"
+    );
+    assert_eq!(
+        accurate["history"][0]["final_transcript"], "The account is ready.",
+        "{accurate}"
+    );
+    let requests = groq_requests.recv_timeout(Duration::from_secs(3)).unwrap();
+    groq_server.join().unwrap();
+    assert_eq!(
+        requests.len(),
+        1,
+        "Groq ran for the Accurate Recording only"
+    );
 }
 
 /// A Nari Labs failure reaches Stop as its own runtime message, never the

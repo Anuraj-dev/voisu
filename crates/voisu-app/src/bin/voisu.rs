@@ -5,6 +5,7 @@ use voisu_app::config::{
     CloudModel, DeliveryMode, RenderingPolicy, StoredDelivery, Switch, Tone, WritingMode,
 };
 use voisu_app::doctor::DoctorRow;
+use voisu_app::instant_gate::StoredKey;
 use voisu_app::service::{UserServiceAction, manage_user_service};
 use voisu_app::setup::KeyValidator;
 use voisu_app::system::{ProviderHttpClient, SecretToolStore};
@@ -438,15 +439,21 @@ fn cloud_model_command(model: Option<CloudModel>) -> ExitCode {
         return ExitCode::SUCCESS;
     };
     if model == CloudModel::Instant {
-        let hint = "Instant needs a Nari Labs key. Add one: voisu key set narilabs \
-                    (get it at app.narilabs.com/keys)";
-        let Ok(credential) = SecretToolStore.load(Provider::Narilabs) else {
-            return fail(1, hint);
-        };
-        let status = voisu_app::setup::LiveKeyValidator.validate(Provider::Narilabs, &credential);
-        if let Some(failure) = NarilabsFailure::from_key_status(status) {
-            eprintln!("{}", failure.key_check_message());
-            return fail(1, hint);
+        let checked = voisu_app::instant_gate::check_stored(
+            &mut SecretToolStore,
+            &mut voisu_app::setup::LiveKeyValidator,
+        );
+        match checked {
+            StoredKey::Passes => {}
+            StoredKey::Missing => {
+                return fail(
+                    1,
+                    "Instant needs a Nari Labs key. Add one: voisu key set narilabs \
+                     (get it at app.narilabs.com/keys)",
+                );
+            }
+            StoredKey::Unreadable(message) => return fail(1, message),
+            StoredKey::Fails(failure) => return fail(1, failure.key_check_message()),
         }
     }
     match voisu_app::config::set_cloud_model(model) {
