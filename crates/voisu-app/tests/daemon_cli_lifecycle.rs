@@ -4993,6 +4993,173 @@ fn setup_wizard_validates_each_key_then_persists_both() {
     assert!(body.contains("groq=groq-secret"), "{body}");
 }
 
+/// Runs `command` on a pseudo-terminal, answering each prompt in `script` once
+/// its text appears, and returns the exit code and everything it printed.
+fn run_on_pty(mut command: Command, script: &[(&str, &str)]) -> (Option<i32>, String) {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let (mut master, mut slave) = (0, 0);
+    let opened = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(opened, 0, "openpty failed");
+    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    command
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave);
+    let mut child = command.spawn().expect("the command should run");
+    drop(command);
+    let mut master = fs::File::from(master);
+    let mut steps = script.iter();
+    let mut next = steps.next();
+    let (mut seen, mut transcript) = (String::new(), String::new());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        let mut poll = libc::pollfd {
+            fd: std::os::fd::AsRawFd::as_raw_fd(&master),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut poll, 1, 100) } <= 0 {
+            continue;
+        }
+        let mut chunk = [0u8; 4096];
+        match master.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                let text = String::from_utf8_lossy(&chunk[..count]);
+                seen.push_str(&text);
+                transcript.push_str(&text);
+            }
+        }
+        if let Some((needle, answer)) = next
+            && seen.contains(needle)
+        {
+            seen.clear();
+            master.write_all(answer.as_bytes()).unwrap();
+            next = steps.next();
+        }
+    }
+    // A child that is still running (it waits for an answer the script never
+    // gave) is killed, so the test fails with its transcript, never hangs.
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(next.is_none(), "never saw {next:?} in:\n{transcript}");
+    let status = status.unwrap_or_else(|| panic!("still running at the deadline:\n{transcript}"));
+    (status.code(), transcript)
+}
+
+/// Setup starting on Accurate commits Instant only after the Nari Labs key it
+/// asks for passes a live check, and asks for no other key. A refused key stores
+/// nothing and leaves the model where it was; without a terminal setup keeps
+/// the configured model and reads no model answer.
+#[test]
+fn choosing_instant_in_setup_commits_only_after_the_key_passes() {
+    let runtime = TempDir::new().unwrap();
+    let config_home = TempDir::new().unwrap();
+    let config_path = config_home.path().join("voisu").join("config.toml");
+    let credentials = config_home.path().join("voisu").join("credentials");
+    fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    fs::create_dir_all(config_home.path().join("hypr")).unwrap();
+    fs::write(
+        config_home.path().join("hypr/hyprland.lua"),
+        "-- setup test current Lua configuration\n",
+    )
+    .unwrap();
+    // The engine screen probes the GPU with `nvidia-smi`; a stub that finds none
+    // keeps the run the same on a machine with an NVIDIA card.
+    let stubs = TempDir::new().unwrap();
+    let nvidia_smi = stubs.path().join("nvidia-smi");
+    fs::write(&nvidia_smi, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&nvidia_smi, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        stubs.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let setup = |auth: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_voisu"));
+        command
+            .arg("setup")
+            .env("PATH", &path)
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env("WAYLAND_DISPLAY", "wayland-test")
+            .env("XDG_CURRENT_DESKTOP", "KDE")
+            .env("HYPRLAND_INSTANCE_SIGNATURE", "setup-test-instance")
+            .env("VOISU_TEST_SETUP_WIZARD_ONLY", "1")
+            .env("VOISU_TEST_SECRET_STORE", "unavailable")
+            .env("VOISU_TEST_AUTH_NARILABS", auth)
+            .env("XDG_CONFIG_HOME", config_home.path())
+            .env_remove("VOISU_NARILABS_API_KEY");
+        command
+    };
+    let is_instant = || {
+        fs::read_to_string(&config_path)
+            .is_ok_and(|body| body.contains("cloud_model = \"instant\""))
+    };
+    let keys = ("Enter your Nari Labs API key", "nari-secret\n");
+
+    // Without a terminal the model stays Accurate and nothing is asked.
+    let mut piped = setup("authorized");
+    let output = piped.stdin(Stdio::null()).output().unwrap();
+    assert!(stdout(&output).contains("Non-interactive: keeping the Accurate"));
+    assert!(!is_instant());
+
+    // A refused key: nothing stored, the model is still Accurate, setup fails.
+    let (code, out) = run_on_pty(
+        setup("denied"),
+        &[
+            ("Engine [1 Cloud", "1\n"),
+            ("Choose [1]", "2\n"),
+            keys,
+            ("different key", "n\n"),
+        ],
+    );
+    assert_eq!(code, Some(4), "{out}");
+    assert!(out.contains("Nari Labs refused this key."), "{out}");
+    assert!(!credentials.exists());
+    assert!(!is_instant());
+
+    // A key that passes is stored and only then does the model flip.
+    let (code, out) = run_on_pty(
+        setup("authorized"),
+        &[("Engine [1 Cloud", "1\n"), ("Choose [1]", "2\n"), keys],
+    );
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("Nari Labs key validated and stored."), "{out}");
+    let asked = out
+        .split_once("configure your Instant dictation key")
+        .expect("the Instant key questions")
+        .1;
+    assert!(
+        !asked.contains("Groq") && !asked.contains("Deepgram"),
+        "{out}"
+    );
+    let body = fs::read_to_string(&credentials).unwrap();
+    assert!(body.contains("narilabs=nari-secret"), "{body}");
+    assert!(
+        !body.contains("groq=") && !body.contains("deepgram="),
+        "{body}"
+    );
+    assert!(is_instant());
+}
+
 #[test]
 fn setup_rejects_legacy_hyprland_without_writing_files() {
     let runtime = TempDir::new().unwrap();

@@ -10,8 +10,8 @@
 use std::path::Path;
 
 use voisu_core::{
-    Credential, KeyDiagnosis, KeyLocation, Provider, ProviderKeyStatus, SecretStore,
-    provider_free_tier_hint,
+    CloudModel, Credential, INSTANT_KEY_PROMPT, KeyDiagnosis, KeyLocation, NarilabsFailure,
+    Provider, ProviderKeyStatus, SecretStore, provider_free_tier_hint,
 };
 
 use crate::config::{self, DeliveryMode};
@@ -54,11 +54,40 @@ pub enum ProviderOutcome {
     StoredUnverified,
 }
 
-/// The disposition of both provider keys after a wizard run.
+/// The disposition of the provider keys after a wizard run. A key the chosen
+/// Cloud model does not use is `Skipped`: it was never asked about.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SetupOutcome {
     pub deepgram: ProviderOutcome,
     pub groq: ProviderOutcome,
+    pub narilabs: ProviderOutcome,
+}
+
+impl ProviderOutcome {
+    /// A key is stored or kept, so the provider can work.
+    pub fn usable(self) -> bool {
+        matches!(self, Self::Stored | Self::Kept | Self::StoredUnverified)
+    }
+}
+
+/// Accurate has keys to work with: Groq, or Deepgram while it is switched on.
+/// Setup and the TUI's switch back to Accurate share this one rule.
+pub fn accurate_keys_ready(groq: bool, deepgram: bool, deepgram_on: bool) -> bool {
+    groq || (deepgram && deepgram_on)
+}
+
+impl SetupOutcome {
+    /// Whether the run left the chosen Cloud model's keys in place: Instant
+    /// needs the Nari Labs key, Accurate needs Groq, or Deepgram while it is
+    /// on (`deepgram_on`, as the config has it after the run).
+    pub fn has_keys_for(&self, model: CloudModel, deepgram_on: bool) -> bool {
+        match model {
+            CloudModel::Accurate => {
+                accurate_keys_ready(self.groq.usable(), self.deepgram.usable(), deepgram_on)
+            }
+            CloudModel::Instant => self.narilabs.usable(),
+        }
+    }
 }
 
 /// The observable result of a completed Hyprland setup flow.
@@ -168,11 +197,34 @@ pub fn run_consented_local_setup(io: &mut dyn WizardIo) -> Result<(), String> {
     crate::local_setup::run(io).map(|_| ())
 }
 
+/// The keys of the Accurate Cloud model.
 pub fn run_setup(
     io: &mut dyn WizardIo,
     store: &mut dyn SecretStore,
     validator: &mut dyn KeyValidator,
 ) -> SetupOutcome {
+    run_setup_for(io, store, validator, CloudModel::Accurate)
+}
+
+/// Asks for the keys of `model` and no others.
+pub fn run_setup_for(
+    io: &mut dyn WizardIo,
+    store: &mut dyn SecretStore,
+    validator: &mut dyn KeyValidator,
+    model: CloudModel,
+) -> SetupOutcome {
+    if model == CloudModel::Instant {
+        io.writeln("Voisu setup — configure your Instant dictation key.");
+        io.writeln(INSTANT_KEY_PROMPT);
+        io.writeln("");
+        let narilabs = configure_provider(io, store, validator, Provider::Narilabs);
+        io.writeln("");
+        return SetupOutcome {
+            deepgram: ProviderOutcome::Skipped,
+            groq: ProviderOutcome::Skipped,
+            narilabs,
+        };
+    }
     io.writeln("Voisu setup — configure your cloud dictation keys.");
     io.writeln("Each key is checked with a live request before it is saved.");
     io.writeln("");
@@ -185,7 +237,11 @@ pub fn run_setup(
             "No Deepgram key configured — run `voisu deepgram off` for the faster Groq-only path.",
         );
     }
-    SetupOutcome { deepgram, groq }
+    SetupOutcome {
+        deepgram,
+        groq,
+        narilabs: ProviderOutcome::Skipped,
+    }
 }
 
 fn configure_provider(
@@ -310,6 +366,17 @@ fn configure_provider(
                         ProviderOutcome::Skipped
                     }
                 };
+            }
+            // Instant works only with a key that passes now, so any failure
+            // is final for this key: no "save it anyway".
+            failed if provider == Provider::Narilabs => {
+                let failure = NarilabsFailure::from_key_status(failed)
+                    .unwrap_or(NarilabsFailure::Unreachable);
+                io.writeln(failure.key_check_message());
+                if ask_yes_no(io, "Try a different key?", true) {
+                    continue;
+                }
+                return ProviderOutcome::Skipped;
             }
             ProviderKeyStatus::InvalidKey => {
                 io.writeln(&format!(
@@ -1537,6 +1604,75 @@ mod tests {
                 self.statuses.remove(0)
             }
         }
+    }
+
+    #[test]
+    fn instant_setup_asks_only_for_the_nari_labs_key() {
+        let mut io = FakeIo::new(vec![Some("nari-key")], vec![]);
+        let mut store = FakeStore::default();
+        let mut validator = FakeValidator {
+            statuses: vec![ProviderKeyStatus::Valid],
+        };
+        let outcome = run_setup_for(&mut io, &mut store, &mut validator, CloudModel::Instant);
+        assert_eq!(outcome.narilabs, ProviderOutcome::Stored);
+        assert_eq!(outcome.groq, ProviderOutcome::Skipped);
+        assert_eq!(outcome.deepgram, ProviderOutcome::Skipped);
+        assert_eq!(
+            store.keys.get("narilabs").map(String::as_str),
+            Some("nari-key")
+        );
+        assert_eq!(store.keys.len(), 1, "no other key is stored");
+        let transcript = io.transcript();
+        assert!(transcript.contains("== Nari Labs =="), "{transcript}");
+        assert!(!transcript.contains("Groq"), "{transcript}");
+        assert!(!transcript.contains("Deepgram"), "{transcript}");
+        assert!(outcome.has_keys_for(CloudModel::Instant, true));
+        assert!(!outcome.has_keys_for(CloudModel::Accurate, true));
+    }
+
+    #[test]
+    fn instant_setup_names_why_a_key_failed_and_never_offers_to_save_it_anyway() {
+        for (status, failure) in [
+            (ProviderKeyStatus::InvalidKey, NarilabsFailure::Rejected),
+            (
+                ProviderKeyStatus::QuotaExhausted,
+                NarilabsFailure::NoCredits,
+            ),
+            (ProviderKeyStatus::Unreachable, NarilabsFailure::Unreachable),
+        ] {
+            let mut io = FakeIo::new(vec![Some("nari-key")], vec![Some("n")]);
+            let mut store = FakeStore::default();
+            let mut validator = FakeValidator {
+                statuses: vec![status],
+            };
+            let outcome = run_setup_for(&mut io, &mut store, &mut validator, CloudModel::Instant);
+            let transcript = io.transcript();
+            assert!(transcript.contains(INSTANT_KEY_PROMPT), "{transcript}");
+            assert!(
+                transcript.contains(failure.key_check_message()),
+                "{transcript}"
+            );
+            assert!(!transcript.contains("anyway"), "{transcript}");
+            assert_eq!(outcome.narilabs, ProviderOutcome::Skipped);
+            assert!(store.keys.is_empty());
+        }
+    }
+
+    #[test]
+    fn accurate_setup_never_asks_for_the_nari_labs_key() {
+        let mut io = FakeIo::new(vec![Some("deepgram-key"), Some("groq-key")], vec![]);
+        let mut store = FakeStore::default();
+        let mut validator = FakeValidator {
+            statuses: vec![ProviderKeyStatus::Valid, ProviderKeyStatus::Valid],
+        };
+        let outcome = run_setup_for(&mut io, &mut store, &mut validator, CloudModel::Accurate);
+        assert_eq!(outcome.narilabs, ProviderOutcome::Skipped);
+        assert!(!io.transcript().contains("Nari"), "{}", io.transcript());
+        assert!(outcome.has_keys_for(CloudModel::Accurate, true));
+        assert!(!outcome.has_keys_for(CloudModel::Instant, true));
+        // Deepgram counts only while it is on; Groq always does.
+        assert!(!accurate_keys_ready(false, true, false));
+        assert!(accurate_keys_ready(true, false, false));
     }
 
     #[test]

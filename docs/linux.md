@@ -64,12 +64,12 @@ Run `voisu` with no arguments in a terminal. It is a full-screen, keyboard-only 
 | `?` | List every key on the current tab |
 | `q` | Quit |
 
-- **Home** shows what matters now: ready to dictate, or the one problem and the single key that fixes it. `d` runs every `voisu doctor` check.
+- **Home** shows what matters now: ready to dictate, or the one problem and the single key that fixes it. `d` runs every `voisu doctor` check. One line below the rows may carry a notice, and only the first that applies shows. If your latest Recording failed on Instant with a Nari Labs error (a refused key, no credits, or no connection), it says so, and `↵` switches to Accurate when Accurate's keys are stored (Groq, or Deepgram while it is on); without them the line still names the failure but offers no key. On Accurate, a one-time line introduces Instant: `↵` opens *Settings → Cloud model*, `x` dismisses it, and either way it never shows again. It never shows on Local or Instant. After those come *Update available* and the star request.
 - **Settings** groups its rows into five sections: **Dictation** (Engine, Trigger Key, Delivery, Overlay), **Transcript** (Writing, Layout, Tone), **Cloud** (your keys, Deepgram and the Cloud model), **Local** (Local model, device and unload) and **Voisu** (Run setup, Update check, Star prompt, Star on GitHub). Overlay's Move drags the pill anywhere on screen, with ✓ to save and ✗ to cancel; Reset puts it back at the bottom centre. Each choice is explained beside it, and Settings offers a restart when the service needs one.
 - **Dictionary** holds the words Voisu should spell your way. `a` adds, `d` removes. Local mode on the Whisper-based model also hands your words to the model as a hint before it transcribes, and corrects by sound: a name it wrote as it heard it ("voice you") becomes your entry ("Voisu") when the entry has two or more syllables. Cloud mode corrects exact spellings only.
 - **History** lists recent Recordings. `c` copies one.
 
-If nothing is set up yet, `voisu` opens on the setup screens: Cloud or Local, your Groq and Deepgram keys (checked as you save them; paste with `Ctrl+V`), and the Trigger Key. `Esc` leaves setup, and Home offers it again. `voisu setup` opens the same screens directly.
+If nothing is set up yet, `voisu` opens on the setup screens: Cloud or Local; for Cloud, Accurate (recommended) or Instant, then only that model's keys (Groq and Deepgram, or one Nari Labs key), checked as you save them (paste with `Ctrl+V`); and the Trigger Key. Instant turns on only once its Nari Labs key passes the check, and the setup says so if it can't. `Esc` leaves setup, and Home offers it again. `voisu setup` opens the same screens directly.
 
 Keys pause while you dictate, so words that land in the terminal never trigger an action.
 
@@ -89,7 +89,7 @@ On the Settings tab, rows sit under section headings in the order below. `↑` `
 | Cloud | Groq key, Deepgram key | `↵` enters a new key, checked before it is saved | | `voisu key set groq\|deepgram` |
 | | Deepgram | Uses Deepgram alongside Groq, for technical words. Off uses Groq alone | On, Off | `voisu deepgram on\|off` |
 | | Nari Labs key | `↵` enters a new key, checked before it is saved | | `voisu key set narilabs` |
-| | Cloud model | Accurate: Groq + Deepgram, with Intent Reconstruction. Instant: Nari Labs alone, text in about 0.4 s, misses more names and jargon. Your next Recording uses it | Accurate, Instant | `voisu cloud-model accurate\|instant` |
+| | Cloud model | Accurate: Groq + Deepgram, with Intent Reconstruction. Instant: Nari Labs alone, text in about 0.4 s, misses more names and jargon. Your next Recording uses it. `↵` toggles; choosing Instant without a working Nari Labs key opens the key prompt and switches only after the key passes its check, and a refused or unreachable key leaves it on Accurate | Accurate, Instant | `voisu cloud-model accurate\|instant` |
 | Local | Local model | Which Local model runs | Auto, Accurate, Fast | `voisu local-model auto\|accurate\|fast` |
 | | Local device | Where the Local model runs | Auto, GPU, CPU | `voisu local-device auto\|gpu\|cpu` |
 | | Local unload | When an idle Local model frees its memory | Never, After 30 min, After 1 hour | `voisu local-unload off\|SECONDS` |

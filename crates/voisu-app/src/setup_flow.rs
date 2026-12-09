@@ -6,13 +6,15 @@
 
 use std::path::Path;
 
-use voisu_core::{AsrMode, KeyDiagnosis, Provider, SecretStore};
+use voisu_core::{AsrMode, CloudModel, INSTANT_KEY_PROMPT, KeyDiagnosis, Provider, SecretStore};
+
+use crate::instant_gate::{self, StoredKey};
 
 use crate::local_model::HostHardware;
 use crate::setup::{
-    HyprlandSetupOutcome, LiveHyprlandSetupActions, LiveKeyValidator, ProviderOutcome,
-    SETUP_COMPLETE_MESSAGE, SetupOutcome, StdioWizard, WizardIo, run_consented_local_setup,
-    run_hyprland_setup, run_setup,
+    HyprlandSetupOutcome, KeyValidator, LiveHyprlandSetupActions, LiveKeyValidator,
+    ProviderOutcome, SETUP_COMPLETE_MESSAGE, SetupOutcome, StdioWizard, WizardIo,
+    run_consented_local_setup, run_hyprland_setup, run_setup_for,
 };
 use crate::setup_consented::{
     ConsentedInstallStep, SystemCommandRunner, ask_cloud_after_local,
@@ -22,7 +24,8 @@ use crate::setup_consented::{
     run_consented_install_step,
 };
 use crate::setup_engine::{
-    ConsentedStatus, EngineChoice, consent_confirms_local_switch, run_engine_screen,
+    ConsentedStatus, EngineChoice, consent_confirms_local_switch, run_cloud_model_screen,
+    run_engine_screen,
 };
 use crate::setup_profile::{
     HyprlandConfig, SetupProfile, discover_setup_profile, live_setup_facts,
@@ -71,8 +74,12 @@ pub trait SetupQuestions {
         groq: &KeyDiagnosis,
         declined_marker: Option<&Path>,
     ) -> bool;
-    /// The Groq and Deepgram keys: keep, enter, check and store each one.
-    fn cloud_keys(&mut self) -> SetupOutcome;
+    /// Which Cloud model to use, asked before any key. `current` is the
+    /// configured one and what Enter keeps.
+    fn choose_cloud_model(&mut self, current: CloudModel, interactive: bool) -> CloudModel;
+    /// The keys of `model` and no others (Groq and Deepgram for Accurate, the
+    /// Nari Labs key for Instant): keep, enter, check and store each one.
+    fn cloud_keys(&mut self, model: CloudModel) -> SetupOutcome;
     /// Delivery, the Trigger Key and the services on Hyprland.
     fn hyprland(&mut self, config: &Path) -> Result<HyprlandSetupOutcome, String>;
     /// Whether the person walked out of setup. [`run`] then stops without
@@ -152,11 +159,16 @@ impl SetupQuestions for TextSetup {
         )
     }
 
-    fn cloud_keys(&mut self) -> SetupOutcome {
-        run_setup(
+    fn choose_cloud_model(&mut self, current: CloudModel, interactive: bool) -> CloudModel {
+        run_cloud_model_screen(&mut StdioWizard, current, interactive)
+    }
+
+    fn cloud_keys(&mut self, model: CloudModel) -> SetupOutcome {
+        run_setup_for(
             &mut StdioWizard,
             &mut SecretToolStore,
             &mut LiveKeyValidator,
+            model,
         )
     }
 
@@ -248,7 +260,7 @@ pub fn run(q: &mut dyn SetupQuestions, interactive: bool, wizard_only: bool) -> 
         // `asr_mode = "local"`, skips every key prompt, and is remembered.
         let declined_marker = production_cloud_declined_marker();
         if q.cloud_after_local(interactive, &deepgram, &groq, declined_marker.as_deref()) {
-            q.cloud_keys();
+            q.cloud_keys(crate::config::cloud_model());
         }
         if q.left() {
             return SETUP_INCOMPLETE;
@@ -280,20 +292,32 @@ pub fn run(q: &mut dyn SetupQuestions, interactive: bool, wizard_only: bool) -> 
         q.say(&production_local_complete_message());
         return 0;
     }
-    let outcome = q.cloud_keys();
+    let before = crate::config::cloud_model();
+    let model = q.choose_cloud_model(before, interactive);
+    if q.left() {
+        return SETUP_INCOMPLETE;
+    }
+    let outcome = q.cloud_keys(model);
     if q.left() {
         return SETUP_INCOMPLETE;
     }
     // A run that stored/kept no usable key (every provider skipped or its store
     // failed) did not accomplish setup's job, so it must not report success.
-    let usable = |outcome: ProviderOutcome| {
-        matches!(
-            outcome,
-            ProviderOutcome::Stored | ProviderOutcome::Kept | ProviderOutcome::StoredUnverified
-        )
-    };
-    if !usable(outcome.deepgram) && !usable(outcome.groq) {
+    if !outcome.has_keys_for(model, crate::config::deepgram_enabled()) {
         return SETUP_INCOMPLETE;
+    }
+    // The model changes only once its keys are in place; Instant also needs a
+    // key that passes a live check.
+    if before != model {
+        if model == CloudModel::Instant
+            && let Err(message) =
+                commit_instant(&outcome, &mut SecretToolStore, &mut LiveKeyValidator)
+        {
+            return stop(q, &message);
+        }
+        if let Err(message) = crate::config::set_cloud_model(model) {
+            return stop(q, &message);
+        }
     }
     if wizard_only {
         q.say(SETUP_COMPLETE_MESSAGE);
@@ -324,6 +348,28 @@ pub fn run(q: &mut dyn SetupQuestions, interactive: bool, wizard_only: bool) -> 
         }
         q.say(SETUP_COMPLETE_MESSAGE);
         0
+    }
+}
+
+/// Whether Setup may switch to Instant. A key entered in this run passed its
+/// live check when it was saved; a key that was already stored is checked
+/// now, so Instant never commits on a key nobody has tried.
+fn commit_instant(
+    outcome: &SetupOutcome,
+    store: &mut dyn SecretStore,
+    validator: &mut dyn KeyValidator,
+) -> Result<(), String> {
+    if outcome.narilabs == ProviderOutcome::Stored {
+        return Ok(());
+    }
+    match instant_gate::check_stored(store, validator) {
+        StoredKey::Passes => Ok(()),
+        StoredKey::Missing => Err(INSTANT_KEY_PROMPT.to_owned()),
+        StoredKey::Unreadable(message) => Err(message.to_owned()),
+        StoredKey::Fails(failure) => Err(format!(
+            "{} Instant was not turned on.",
+            failure.key_check_message()
+        )),
     }
 }
 
@@ -375,4 +421,81 @@ fn finish_ubuntu(q: &mut dyn SetupQuestions, complete_message: &str) -> u8 {
         "Daemon: enabled and active."
     });
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use voisu_core::{BoundaryError, BoundaryKind, Credential, NarilabsFailure, ProviderKeyStatus};
+
+    use super::*;
+
+    struct Validator(ProviderKeyStatus);
+
+    impl KeyValidator for Validator {
+        fn validate(&mut self, _: Provider, _: &Credential) -> ProviderKeyStatus {
+            self.0
+        }
+    }
+
+    struct Store(bool);
+
+    impl SecretStore for Store {
+        fn replace(&mut self, _: Provider, _: Credential) -> Result<(), BoundaryError> {
+            unreachable!("committing Instant never writes a key")
+        }
+        fn load(&mut self, _: Provider) -> Result<Credential, BoundaryError> {
+            if self.0 {
+                Ok(Credential::new("stored".to_owned()).unwrap())
+            } else {
+                Err(BoundaryError::new(BoundaryKind::SecretStorage, "absent"))
+            }
+        }
+    }
+
+    fn outcome(narilabs: ProviderOutcome) -> SetupOutcome {
+        SetupOutcome {
+            deepgram: ProviderOutcome::Skipped,
+            groq: ProviderOutcome::Skipped,
+            narilabs,
+        }
+    }
+
+    /// A key that was already stored is checked before Instant is turned on.
+    #[test]
+    fn a_kept_key_commits_only_when_its_check_passes() {
+        let kept = outcome(ProviderOutcome::Kept);
+        assert_eq!(
+            commit_instant(
+                &kept,
+                &mut Store(true),
+                &mut Validator(ProviderKeyStatus::Valid)
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            commit_instant(
+                &kept,
+                &mut Store(false),
+                &mut Validator(ProviderKeyStatus::Valid)
+            ),
+            Err(INSTANT_KEY_PROMPT.to_owned()),
+            "no key to check asks for one"
+        );
+        for (status, failure) in [
+            (ProviderKeyStatus::InvalidKey, NarilabsFailure::Rejected),
+            (
+                ProviderKeyStatus::QuotaExhausted,
+                NarilabsFailure::NoCredits,
+            ),
+            (ProviderKeyStatus::Unreachable, NarilabsFailure::Unreachable),
+        ] {
+            assert_eq!(
+                commit_instant(&kept, &mut Store(true), &mut Validator(status)),
+                Err(format!(
+                    "{} Instant was not turned on.",
+                    failure.key_check_message()
+                ))
+            );
+        }
+    }
 }

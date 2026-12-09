@@ -224,6 +224,11 @@ fn notice_line(app: &App, look: &Look, width: usize) -> (Line<'static>, Option<u
                 "•".repeat(input.chars()),
                 true,
             ),
+            Prompt::InstantKey(input, _) => (
+                format!("{} key: ", voisu_core::Provider::Narilabs.cli_label()),
+                "•".repeat(input.chars()),
+                true,
+            ),
             // A choice is drawn in the body; the toast line stays free.
             Prompt::Choice { .. } => return toast_line(app, look, width),
             Prompt::ConfirmRemove(term) => (
@@ -466,6 +471,84 @@ mod tests {
         let _ = press(&mut app, KeyCode::Char('d'), 0);
         let lines = screen(&mut app, &UNICODE, (80, 24));
         assert!(!joined(&lines).contains("Update available"));
+    }
+
+    // --- Instant: the Cloud model row, and Home's notice and failure line ----------
+
+    fn instant_settings(settings: SettingsSnapshot) -> App {
+        let mut app = ready_app();
+        let _ = update(&mut app, Msg::Reply(Reply::Settings(settings)), at(0));
+        app
+    }
+
+    #[test]
+    fn settings_shows_the_pending_key_prompt_while_the_model_stays_accurate() {
+        let mut app = app_on('2');
+        select(&mut app, SettingsRow::CloudModel);
+        let _ = press(&mut app, KeyCode::Enter, 1);
+        let _ = update(&mut app, Msg::Reply(Reply::InstantNeedsKey(None)), at(2));
+        let all = joined(&screen(&mut app, &UNICODE, (80, 24)));
+        assert!(all.contains(voisu_core::INSTANT_KEY_PROMPT), "{all}");
+        assert!(all.contains("Cloud model   Accurate"), "{all}");
+    }
+
+    /// The Instant introduction and a failed Instant wrap to a narrow terminal
+    /// instead of cutting their copy or keys.
+    #[test]
+    fn home_notices_for_instant_fit_every_size_and_keep_their_words() {
+        let words = |app: &mut App, look: &Look, size| {
+            let lines = screen(app, look, size);
+            for line in &lines {
+                assert!(text::width(line) <= usize::from(size.0), "{line}");
+            }
+            joined(&lines)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let failure = voisu_core::NarilabsFailure::NoCredits.runtime_message();
+        for look in [UNICODE, NO_COLOR, ASCII] {
+            for size in [(120, 40), (80, 24), (60, 20)] {
+                let mut intro = instant_settings(SettingsSnapshot {
+                    instant_notice: true,
+                    ..settings()
+                });
+                let all = words(&mut intro, &look, size);
+                assert!(
+                    all.contains(&crate::instant_notice::HOME_LINE.replace("  ", " ")),
+                    "{size:?}\n{all}"
+                );
+                if !look.ascii {
+                    assert!(all.contains("↵ set up · x dismiss"), "{size:?}\n{all}");
+                }
+
+                for keys in [true, false] {
+                    let mut app = instant_settings(SettingsSnapshot {
+                        cloud_model: crate::config::CloudModel::Instant,
+                        accurate_keys: keys,
+                        ..settings()
+                    });
+                    let mut record = item(None, Some("No Transcript. Nari Labs failed"));
+                    record.nari_failure = Some(voisu_core::NarilabsFailure::NoCredits);
+                    // Recorded after the switch to Instant, which ends older failures.
+                    record.recorded_at_ms += 1;
+                    let _ = update(
+                        &mut app,
+                        Msg::Reply(Reply::History(Ok(vec![record]))),
+                        at(0),
+                    );
+                    let all = words(&mut app, &look, size);
+                    assert!(all.contains(failure), "{size:?}\n{all}");
+                    if !look.ascii {
+                        assert_eq!(
+                            all.contains("↵ switch to Accurate"),
+                            keys,
+                            "{size:?}\n{all}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn with_star_line() -> App {
