@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Re-export for CLI and callers that already import config modes.
-pub use voisu_core::{AsrMode, RenderingPolicy, Tone};
+pub use voisu_core::{AsrMode, CloudModel, RenderingPolicy, Tone};
 
 /// The single configuration key: whether the Deepgram Provider is enabled.
 const DEEPGRAM_ENABLED_KEY: &str = "deepgram_enabled";
@@ -529,6 +529,298 @@ impl Switch {
             Switch::StarPrompt => true,
         }
     }
+}
+
+/// `cloud_model`: which cloud pipeline transcribes under the Cloud engine.
+/// Read at every Recording boundary, so a change applies to the next
+/// Recording.
+const CLOUD_MODEL_KEY: &str = "cloud_model";
+const CLOUD_MODEL_COMMENT: &str = "# Cloud model: accurate (Groq and Deepgram, with Intent Reconstruction) or instant (Nari Labs alone, faster, misses more names). `voisu cloud-model`; the next Recording uses it.";
+/// The settings `cloud_model` replaced, read while it is unset and removed,
+/// with their comments, when it is written: `transcriber = "narilabs"` and
+/// the earlier `narilabs = "on"` both mean Instant.
+const LEGACY_TRANSCRIBER_KEY: &str = "transcriber";
+const LEGACY_TRANSCRIBER_COMMENT: &str = "# Cloud transcriber: default (Groq and Deepgram), or narilabs or assemblyai alone for testing, with no Groq, Deepgram, or Intent Reconstruction. `voisu transcriber`; restart Voisu to apply.";
+const LEGACY_NARILABS_KEY: &str = "narilabs";
+const LEGACY_NARILABS_COMMENT: &str = "# Nari Labs alone (testing): no Groq, Deepgram, or Intent Reconstruction. `voisu narilabs on|off`; restart Voisu to apply.";
+
+/// The configured Cloud model: `cloud_model`, else a legacy `transcriber` or
+/// `narilabs` setting, else Accurate.
+pub fn cloud_model() -> CloudModel {
+    cloud_model_at(&config_path())
+}
+
+/// The Cloud model in `path`, from one read of the file, so a concurrent
+/// write (always an atomic rename) is seen whole or not at all. `cloud_model`
+/// wins; without it, a legacy `transcriber = "narilabs"` or `narilabs = "on"`
+/// (or `true`) means Instant. Anything else, an unknown value, or no readable
+/// config is Accurate.
+pub(crate) fn cloud_model_at(path: &Path) -> CloudModel {
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return CloudModel::Accurate;
+    };
+    let lines = toml_lines(&contents);
+    if let Some(value) = root_value(&lines, CLOUD_MODEL_KEY) {
+        return CloudModel::parse(unquoted(value)).unwrap_or_default();
+    }
+    if let Some(value) = root_value(&lines, LEGACY_TRANSCRIBER_KEY) {
+        return if unquoted(value).trim().eq_ignore_ascii_case("narilabs") {
+            CloudModel::Instant
+        } else {
+            CloudModel::Accurate
+        };
+    }
+    match root_value(&lines, LEGACY_NARILABS_KEY).map(|value| unquoted(value).to_ascii_lowercase())
+    {
+        Some(value) if value == "on" || value == "true" => CloudModel::Instant,
+        _ => CloudModel::Accurate,
+    }
+}
+
+/// Persists the Cloud model and returns the path written.
+pub fn set_cloud_model(model: CloudModel) -> Result<PathBuf, String> {
+    set_cloud_model_at(&config_path(), model)
+}
+
+/// Writes `cloud_model = "..."` with its comment under the config lock,
+/// removing the legacy `transcriber` and `narilabs` settings and their
+/// comments. Every other line, in the root table or any other, is kept.
+pub(crate) fn set_cloud_model_at(path: &Path, model: CloudModel) -> Result<PathBuf, String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("config path has no parent: {}", path.display()))?;
+    let _lock = ConfigLock::acquire(path)?;
+    let existing = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            return Err(format!(
+                "cannot read existing config {} before writing: {error}",
+                path.display()
+            ));
+        }
+    };
+    write_atomic(
+        path,
+        parent,
+        &rewrite_root_setting(
+            &existing,
+            CLOUD_MODEL_KEY,
+            &format!("\"{}\"", model.as_str()),
+            CLOUD_MODEL_COMMENT,
+            &[LEGACY_TRANSCRIBER_KEY, LEGACY_NARILABS_KEY],
+            &[LEGACY_TRANSCRIBER_COMMENT, LEGACY_NARILABS_COMMENT],
+        ),
+    )?;
+    Ok(path.to_path_buf())
+}
+
+/// What one config line is, read the way a TOML parser would: a `#` or `[`
+/// inside a string, and the lines of a multi-line array or string, are part
+/// of a value, not a comment, a table header, or a new key.
+#[derive(Debug, PartialEq)]
+enum TomlLine<'a> {
+    /// Blank, comment-only, or not a statement Voisu understands.
+    Trivia,
+    /// A `[table]` or `[[array]]` header.
+    Header,
+    /// The first line of `key = value`. `value` is that line's value text,
+    /// trimmed, without a trailing comment.
+    Key { key: &'a str, value: &'a str },
+    /// A later line of a value that spans lines.
+    Continuation,
+}
+
+/// Where the scan is between lines: inside a multi-line string, or inside
+/// this many open `[`/`{`.
+#[derive(Clone, Copy, Default)]
+struct TomlScan {
+    string: Option<&'static str>,
+    depth: usize,
+}
+
+impl TomlScan {
+    fn in_value(self) -> bool {
+        self.string.is_some() || self.depth > 0
+    }
+
+    /// Advances over `text`, a value or part of one. Returns where a comment
+    /// starts, if one does.
+    fn advance(&mut self, text: &str) -> Option<usize> {
+        let bytes = text.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            if let Some(close) = self.string {
+                if close == "\"\"\"" && bytes[at] == b'\\' {
+                    at += 2;
+                } else if bytes[at..].starts_with(close.as_bytes()) {
+                    self.string = None;
+                    at += close.len();
+                } else {
+                    at += 1;
+                }
+                continue;
+            }
+            match bytes[at] {
+                b'#' => return Some(at),
+                b'"' if bytes[at..].starts_with(b"\"\"\"") => {
+                    self.string = Some("\"\"\"");
+                    at += 3;
+                }
+                b'\'' if bytes[at..].starts_with(b"'''") => {
+                    self.string = Some("'''");
+                    at += 3;
+                }
+                quote @ (b'"' | b'\'') => {
+                    // A one-line string; basic strings have escapes.
+                    at += 1;
+                    while at < bytes.len() && bytes[at] != quote {
+                        at += if quote == b'"' && bytes[at] == b'\\' {
+                            2
+                        } else {
+                            1
+                        };
+                    }
+                    at += 1;
+                }
+                b'[' | b'{' => {
+                    self.depth += 1;
+                    at += 1;
+                }
+                b']' | b'}' => {
+                    self.depth = self.depth.saturating_sub(1);
+                    at += 1;
+                }
+                _ => at += 1,
+            }
+        }
+        None
+    }
+}
+
+/// Classifies every line of `contents`; see [`TomlLine`].
+fn toml_lines(contents: &str) -> Vec<(&str, TomlLine<'_>)> {
+    let mut scan = TomlScan::default();
+    contents
+        .lines()
+        .map(|line| {
+            if scan.in_value() {
+                scan.advance(line);
+                return (line, TomlLine::Continuation);
+            }
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                return (line, TomlLine::Trivia);
+            }
+            if trimmed.starts_with('[') {
+                return (line, TomlLine::Header);
+            }
+            let Some(equals) = key_end(trimmed) else {
+                return (line, TomlLine::Trivia);
+            };
+            let value = &trimmed[equals + 1..];
+            let value = match scan.advance(value) {
+                Some(comment) => &value[..comment],
+                None => value,
+            };
+            (
+                line,
+                TomlLine::Key {
+                    key: trimmed[..equals].trim(),
+                    value: value.trim(),
+                },
+            )
+        })
+        .collect()
+}
+
+/// The byte offset of the `=` ending a statement's key, skipping any `=`
+/// inside a quoted key.
+fn key_end(statement: &str) -> Option<usize> {
+    let mut quote = None;
+    for (at, byte) in statement.bytes().enumerate() {
+        match (quote, byte) {
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (Some(open), _) if byte == open => quote = None,
+            (None, b'=') => return Some(at),
+            (None, b'#') => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The value of the root table's `key`, if the config sets it.
+fn root_value<'a>(lines: &[(&'a str, TomlLine<'a>)], key: &str) -> Option<&'a str> {
+    lines
+        .iter()
+        .take_while(|(_, kind)| *kind != TomlLine::Header)
+        .find_map(|(_, kind)| match kind {
+            TomlLine::Key { key: name, value } if names_key(name, key) => Some(*value),
+            _ => None,
+        })
+}
+
+/// A string value's contents, or the value as written when it is not quoted.
+fn unquoted(value: &str) -> &str {
+    quoted_string(value).unwrap_or(value)
+}
+
+/// `existing` with the root `key` set to `value` (already a TOML literal),
+/// `comment` directly above it, at the end of the root table. Any earlier
+/// `key`, every root statement named in `removed_keys` (all its lines), and
+/// root comment lines equal to `comment` or one of `removed_comments` go.
+/// Every other line is kept as it was.
+fn rewrite_root_setting(
+    existing: &str,
+    key: &str,
+    value: &str,
+    comment: &str,
+    removed_keys: &[&str],
+    removed_comments: &[&str],
+) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut root_end = None;
+    let mut dropping = false;
+    for (line, kind) in toml_lines(existing) {
+        let in_root = root_end.is_none();
+        let keep = match kind {
+            TomlLine::Header => {
+                root_end.get_or_insert(lines.len());
+                dropping = false;
+                true
+            }
+            TomlLine::Key { key: name, .. } => {
+                dropping = in_root
+                    && std::iter::once(key)
+                        .chain(removed_keys.iter().copied())
+                        .any(|removed| names_key(name, removed));
+                !dropping
+            }
+            TomlLine::Continuation => !dropping,
+            TomlLine::Trivia => {
+                dropping = false;
+                let text = line.trim();
+                !(in_root
+                    && std::iter::once(comment)
+                        .chain(removed_comments.iter().copied())
+                        .any(|removed| text == removed))
+            }
+        };
+        if keep {
+            lines.push(line);
+        }
+    }
+    let mut insert_at = root_end.unwrap_or(lines.len());
+    while insert_at > 0 && lines[insert_at - 1].trim().is_empty() {
+        insert_at -= 1;
+    }
+    let setting = format!("{key} = {value}");
+    lines.insert(insert_at, &setting);
+    lines.insert(insert_at, comment);
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
 }
 
 /// Whether `switch` is on in the user's config.
@@ -1075,6 +1367,17 @@ fn merge_switch(existing: &str, key: &str, on: bool) -> String {
 /// `existing` with the root `key` replaced by one `key = value` line at the
 /// end of the root table; `value` is already a TOML literal.
 fn merge_root_value(existing: &str, key: &str, value: &str) -> String {
+    merge_root_value_with_comment(existing, key, value, None)
+}
+
+/// [`merge_root_value`], with `comment` (and any earlier copy of it in the
+/// root table) placed directly above the key.
+fn merge_root_value_with_comment(
+    existing: &str,
+    key: &str,
+    value: &str,
+    comment: Option<&str>,
+) -> String {
     let mut lines: Vec<&str> = Vec::new();
     let mut root_end = None;
     for line in existing.lines() {
@@ -1083,9 +1386,10 @@ fn merge_root_value(existing: &str, key: &str, value: &str) -> String {
             root_end = Some(lines.len());
         }
         let is_root_key = root_end.is_none()
-            && trimmed
+            && (trimmed
                 .split_once('=')
-                .is_some_and(|(name, _)| names_key(name, key));
+                .is_some_and(|(name, _)| names_key(name, key))
+                || comment.is_some_and(|comment| line.trim() == comment));
         if !is_root_key {
             lines.push(line);
         }
@@ -1096,6 +1400,9 @@ fn merge_root_value(existing: &str, key: &str, value: &str) -> String {
     }
     let setting = format!("{key} = {value}");
     lines.insert(insert_at, &setting);
+    if let Some(comment) = comment {
+        lines.insert(insert_at, comment);
+    }
     let mut out = lines.join("\n");
     out.push('\n');
     out
@@ -2856,6 +3163,151 @@ other_key = 5
         std::fs::create_dir(&unreadable).unwrap();
         assert!(!switch_at(&unreadable, Switch::UpdateCheck));
         assert!(switch_at(&unreadable, Switch::StarPrompt));
+    }
+
+    #[test]
+    fn cloud_model_defaults_to_accurate_and_reads_the_legacy_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voisu").join("config.toml");
+        // No file, then a file without the key: Accurate.
+        assert_eq!(cloud_model_at(&path), CloudModel::Accurate);
+        write_tone(&path, Tone::Informal).unwrap();
+        assert_eq!(cloud_model_at(&path), CloudModel::Accurate);
+
+        let other = dir.path().join("other.toml");
+        for (contents, expected) in [
+            ("cloud_model = \"instant\"\n", CloudModel::Instant),
+            ("cloud_model = 'Instant' # fast\n", CloudModel::Instant),
+            ("cloud_model = \"accurate\"\n", CloudModel::Accurate),
+            ("cloud_model = \"maybe\"\n", CloudModel::Accurate),
+            // The `transcriber` setting: only Nari Labs means Instant.
+            ("transcriber = \"narilabs\"\n", CloudModel::Instant),
+            ("transcriber = 'NariLabs'\n", CloudModel::Instant),
+            ("transcriber = \"assemblyai\"\n", CloudModel::Accurate),
+            ("transcriber = \"default\"\n", CloudModel::Accurate),
+            // The on/off setting before it, in each spelling Voisu wrote or read.
+            ("narilabs = \"on\"\n", CloudModel::Instant),
+            ("narilabs = true\n", CloudModel::Instant),
+            ("narilabs = \"off\"\n", CloudModel::Accurate),
+            ("narilabs = \"maybe\"\n", CloudModel::Accurate),
+            // `cloud_model` wins over both legacy keys, and `transcriber`
+            // over `narilabs`.
+            (
+                "narilabs = \"on\"\ntranscriber = \"narilabs\"\ncloud_model = \"accurate\"\n",
+                CloudModel::Accurate,
+            ),
+            (
+                "narilabs = \"on\"\ntranscriber = \"default\"\n",
+                CloudModel::Accurate,
+            ),
+            // Only the root table counts.
+            ("[other]\ncloud_model = \"instant\"\n", CloudModel::Accurate),
+            // A line inside a multi-line string or array is not a setting.
+            (
+                "notes = \"\"\"\ncloud_model = \"instant\"\n\"\"\"\n",
+                CloudModel::Accurate,
+            ),
+            (
+                "list = [\n  \"x\",\n]\ncloud_model = \"instant\"\n",
+                CloudModel::Instant,
+            ),
+        ] {
+            std::fs::write(&other, contents).unwrap();
+            assert_eq!(cloud_model_at(&other), expected, "{contents}");
+        }
+
+        // A config Voisu cannot read: a directory where the file should be.
+        let unreadable = dir.path().join("dir.toml");
+        std::fs::create_dir(&unreadable).unwrap();
+        assert_eq!(cloud_model_at(&unreadable), CloudModel::Accurate);
+    }
+
+    #[test]
+    fn writing_cloud_model_replaces_the_legacy_settings_and_keeps_every_other_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voisu").join("config.toml");
+        // A fresh config.
+        set_cloud_model_at(&path, CloudModel::Instant).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{CLOUD_MODEL_COMMENT}\ncloud_model = \"instant\"\n")
+        );
+
+        // Both legacy settings and their comments go; a multi-line value
+        // whose lines look like settings, a `#` inside a string, another
+        // table's `narilabs`, and every other line stay.
+        let legacy = format!(
+            "tone = \"informal\"\n\
+             {LEGACY_NARILABS_COMMENT}\n\
+             narilabs = \"on\"\n\
+             notes = \"\"\"\n\
+             transcriber = \"narilabs\"\n\
+             [not-a-table]\n\
+             \"\"\"\n\
+             {LEGACY_TRANSCRIBER_COMMENT}\n\
+             transcriber = [\n  \"narilabs\",\n]\n\
+             label = \"a # b\" # kept\n\
+             \n\
+             [local]\n\
+             narilabs = 1\n"
+        );
+        std::fs::write(&path, &legacy).unwrap();
+        // `transcriber` wins over `narilabs`, and an array is not "narilabs".
+        assert_eq!(cloud_model_at(&path), CloudModel::Accurate);
+        set_cloud_model_at(&path, CloudModel::Accurate).unwrap();
+        set_cloud_model_at(&path, CloudModel::Instant).unwrap();
+        assert_eq!(cloud_model_at(&path), CloudModel::Instant);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!(
+                "tone = \"informal\"\n\
+                 notes = \"\"\"\n\
+                 transcriber = \"narilabs\"\n\
+                 [not-a-table]\n\
+                 \"\"\"\n\
+                 label = \"a # b\" # kept\n\
+                 {CLOUD_MODEL_COMMENT}\n\
+                 cloud_model = \"instant\"\n\
+                 \n\
+                 [local]\n\
+                 narilabs = 1\n"
+            )
+        );
+        assert_eq!(read_tone(&path), Some(Tone::Informal));
+        set_cloud_model_at(&path, CloudModel::Accurate).unwrap();
+        assert_eq!(cloud_model_at(&path), CloudModel::Accurate);
+        // It never touches the switches.
+        assert!(switch_at(&path, Switch::UpdateCheck));
+        assert!(switch_at(&path, Switch::StarPrompt));
+    }
+
+    #[test]
+    fn toml_lines_follow_strings_arrays_and_comments() {
+        let contents = "a = 'x#y' # c\nb = [ # open\n  \"]\",\n]\n# note\n[t]\nc = \"\\\"#\"\n";
+        assert_eq!(
+            toml_lines(contents)
+                .into_iter()
+                .map(|(_, kind)| kind)
+                .collect::<Vec<_>>(),
+            vec![
+                TomlLine::Key {
+                    key: "a",
+                    value: "'x#y'"
+                },
+                TomlLine::Key {
+                    key: "b",
+                    value: "["
+                },
+                TomlLine::Continuation,
+                TomlLine::Continuation,
+                TomlLine::Trivia,
+                TomlLine::Header,
+                TomlLine::Key {
+                    key: "c",
+                    value: "\"\\\"#\""
+                },
+            ]
+        );
     }
 
     #[test]

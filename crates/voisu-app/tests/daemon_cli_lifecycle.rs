@@ -109,6 +109,10 @@ fn isolate_deepgram_config(command: &mut Command, environment: &[(&str, &str)]) 
     Some(dir)
 }
 
+/// Pass this (value ignored) to `start_production_with_env` so the daemon runs
+/// with no Groq or Deepgram key from any source.
+const NO_CLOUD_KEYS: &str = "VOISU_TEST_NO_CLOUD_KEYS";
+
 /// Pass this (value ignored) so the child leaves
 /// `VOISU_ENABLE_INTENT_RECONSTRUCTION` genuinely unset — Smart default then
 /// enables IR the way a packaged install does. Do not inherit the parent
@@ -272,6 +276,19 @@ impl Daemon {
         let deepgram_disabled = environment
             .iter()
             .any(|(name, _)| *name == "VOISU_DISABLE_DEEPGRAM");
+        // A test proving Voisu needs no Groq or Deepgram key strips every
+        // inherited one and gets no injected Deepgram stub.
+        let no_cloud_keys = environment.iter().any(|(name, _)| *name == NO_CLOUD_KEYS);
+        if no_cloud_keys {
+            for name in [
+                "VOISU_GROQ_API_KEY",
+                "VOISU_TEST_SECRET_STORE",
+                "VOISU_TEST_STORED_GROQ_CREDENTIAL",
+                "VOISU_TEST_STORED_DEEPGRAM_CREDENTIAL",
+            ] {
+                command.env_remove(name);
+            }
+        }
         let live_smoke =
             std::env::var_os("VOISU_LIVE_SMOKE").as_deref() == Some(std::ffi::OsStr::new("1"));
         let original_path = environment
@@ -280,7 +297,8 @@ impl Daemon {
             .unwrap_or_else(|| std::env::var("PATH").unwrap());
         // A disabled Deepgram Provider must have no credential injected: the
         // graceful-degrade acceptance needs a genuinely absent credential.
-        let provider_stub = (!explicit_deepgram && !live_smoke && !deepgram_disabled).then(|| {
+        let provider_stub =
+            (!explicit_deepgram && !live_smoke && !deepgram_disabled && !no_cloud_keys).then(|| {
             let stub = TempDir::new().unwrap();
             let delegate = std::env::split_paths(&original_path)
                 .map(|directory| directory.join("curl"))
@@ -2803,6 +2821,7 @@ fn voisu_isolated(
         .env("XDG_CONFIG_HOME", config_home)
         .env_remove("VOISU_DEEPGRAM_API_KEY")
         .env_remove("VOISU_GROQ_API_KEY")
+        .env_remove("VOISU_NARILABS_API_KEY")
         .env_remove("VOISU_DISABLE_DEEPGRAM");
     for (name, value) in environment {
         command.env(name, value);
@@ -4145,7 +4164,7 @@ fn doctor_golden_covers_every_check_including_focus_and_provider_keys() {
 
     assert!(doctor.status.success(), "{}", stderr(&doctor));
     let expected = format!(
-        "{}{}{}{}{}{}{}{}{}",
+        "{}{}{}{}{}{}{}{}    (Instant also available: voisu cloud-model instant)\n{}{}",
         doctor_line("Desktop", "Wayland (KDE)", "PASS"),
         doctor_line("Audio", "1.4.11 (raw)", "PASS"),
         doctor_line("Microphone", "", "PASS"),
@@ -4153,6 +4172,7 @@ fn doctor_golden_covers_every_check_including_focus_and_provider_keys() {
         doctor_line("Clipboard", "", "PASS"),
         doctor_line("Keyring", "", "PASS"),
         doctor_line("Voisu service", "", "PASS"),
+        doctor_line("Cloud model", "Accurate", "PASS"),
         doctor_line("Deepgram key", "valid", "PASS"),
         doctor_line("Groq key", "valid", "PASS"),
     );
@@ -13201,4 +13221,807 @@ fn flagged_dpr_snapshots_policy_per_recording_and_observes_later_config_changes(
         "Structured policy was not observed by the subsequent Recording: {history}"
     );
     daemon.terminate();
+}
+
+/// A loopback Nari Labs realtime endpoint, bound before the daemon starts
+/// and served once its marker directory exists. It records the handshake and
+/// the `session.configure` message, answers `session.configured`, and on the
+/// end-of-input commit returns `transcript` as the one completed item.
+struct MockNarilabs {
+    listener: TcpListener,
+    url: String,
+    transcript: &'static str,
+}
+
+fn spawn_mock_narilabs_at_free_port(transcript: &'static str) -> MockNarilabs {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "ws://127.0.0.1:{}/v1/realtime?intent=transcription",
+        listener.local_addr().unwrap().port()
+    );
+    MockNarilabs {
+        listener,
+        url,
+        transcript,
+    }
+}
+
+impl MockNarilabs {
+    fn serve(self, markers: &Path) {
+        let markers = markers.to_path_buf();
+        let transcript = self.transcript;
+        thread::spawn(move || {
+            for connection in self.listener.incoming() {
+                let Ok(connection) = connection else { break };
+                let markers = markers.clone();
+                thread::spawn(move || {
+                    serve_mock_narilabs_connection(connection, &markers, transcript)
+                });
+            }
+        });
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn serve_mock_narilabs_connection(
+    connection: std::net::TcpStream,
+    markers: &Path,
+    transcript: &str,
+) {
+    use tungstenite::Message;
+    use tungstenite::handshake::server::{Request as WsRequest, Response as WsResponse};
+
+    let mut authorization = String::new();
+    let accepted =
+        tungstenite::accept_hdr(connection, |request: &WsRequest, response: WsResponse| {
+            authorization = request
+                .headers()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            Ok(response)
+        });
+    let Ok(mut socket) = accepted else { return };
+    fs::write(markers.join("narilabs.authorization"), &authorization).unwrap();
+    let mut appends = 0_usize;
+    loop {
+        let text = match socket.read() {
+            Ok(Message::Text(text)) => text,
+            Ok(Message::Close(_)) | Err(_) => break,
+            Ok(_) => continue,
+        };
+        let message: Value = serde_json::from_str(&text).unwrap();
+        let reply = |value: Value| Message::Text(value.to_string());
+        match message["type"].as_str().unwrap_or_default() {
+            "session.configure" => {
+                fs::write(markers.join("narilabs.configure"), &text).unwrap();
+                socket
+                    .send(reply(serde_json::json!({"type": "session.configured"})))
+                    .unwrap();
+            }
+            "input_audio_buffer.append" => {
+                appends += 1;
+                fs::write(markers.join("narilabs.appends"), appends.to_string()).unwrap();
+            }
+            "input_audio_buffer.commit" => {
+                socket
+                    .send(reply(serde_json::json!({
+                        "type": "input_audio_buffer.committed",
+                        "item_id": "item-1",
+                        "client_event_id": message["event_id"],
+                    })))
+                    .unwrap();
+                socket
+                    .send(reply(serde_json::json!({
+                        "type": "transcript.completed",
+                        "item_id": "item-1",
+                        "transcript": transcript,
+                        "commit_reason": "manual",
+                    })))
+                    .unwrap();
+            }
+            _ => {}
+        }
+    }
+    fs::write(markers.join("narilabs.closed"), "").unwrap();
+}
+
+/// Counts every TCP connection made to it: any Groq, Deepgram, grammar or DPR
+/// request pointed here shows up as a non-zero count.
+fn spawn_connection_counter() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&count);
+    thread::spawn(move || {
+        for connection in listener.incoming() {
+            if connection.is_ok() {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    (format!("http://{address}"), count)
+}
+
+/// A fake `pw-record` that streams the JFK fixture: speech the Cloud speech
+/// check hears.
+fn speech_pw_record() -> String {
+    format!(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+tail -c +45 "{}/tests/fixtures/jfk-3s.wav"
+: > "$dir/pw-record.ready"
+trap 'trap - EXIT; exit 0' INT TERM
+i=0
+while [ "$i" -lt 6000 ]; do /usr/bin/sleep 0.01; i=$((i + 1)); done
+"#,
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+/// A fake `pw-record` that streams a steady tone: loud enough for the capture's
+/// energy gate, but no speech.
+const TONE_PW_RECORD: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+yes "$(printf '\001\100\300')" | head -c 32000
+: > "$dir/pw-record.ready"
+trap 'trap - EXIT; exit 0' INT TERM
+i=0
+while [ "$i" -lt 6000 ]; do /usr/bin/sleep 0.01; i=$((i + 1)); done
+"#;
+
+/// A production daemon with `config` and no Groq or Deepgram key, whose
+/// Groq, Deepgram, grammar and DPR endpoints all point at a connection
+/// counter, and whose `curl` and `secret-tool` record every call.
+struct SingleProviderDaemon {
+    runtime: TempDir,
+    commands: TempDir,
+    _config_home: TempDir,
+    daemon: Daemon,
+    connections: Arc<AtomicUsize>,
+}
+
+impl SingleProviderDaemon {
+    fn start(config: &str, pw_record: &str, environment: &[(&str, &str)]) -> Self {
+        let runtime = TempDir::new().unwrap();
+        let commands = TempDir::new().unwrap();
+        let config_home = TempDir::new().unwrap();
+        fs::create_dir_all(config_home.path().join("voisu")).unwrap();
+        fs::write(
+            config_home.path().join("voisu").join("config.toml"),
+            format!("{config}update_check = \"off\"\nstar_prompt = \"off\"\n"),
+        )
+        .unwrap();
+        write_fake_command(commands.path(), "pw-record", pw_record);
+        write_fake_command(
+            commands.path(),
+            "wl-copy",
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+cat > "$dir/clipboard"
+"#,
+        );
+        // Every Groq HTTP call goes through curl, and every stored-key lookup
+        // through secret-tool: either one running is a failure.
+        for tool in ["curl", "secret-tool"] {
+            write_fake_command(
+                commands.path(),
+                tool,
+                &format!(
+                    "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/{tool}.calls\"\ncat > /dev/null\nexit 7\n"
+                ),
+            );
+        }
+        let (counter, connections) = spawn_connection_counter();
+        let path = format!(
+            "{}:{}",
+            commands.path().display(),
+            std::env::var("PATH").unwrap()
+        );
+        let groq_transcription = format!("{counter}/audio/transcriptions");
+        let groq_chat = format!("{counter}/chat/completions");
+        let deepgram = format!("{counter}/v1/listen");
+        let mut full_environment = vec![
+            ("PATH", path.as_str()),
+            ("XDG_CONFIG_HOME", config_home.path().to_str().unwrap()),
+            (NO_CLOUD_KEYS, "1"),
+            // Smart Writing with Intent Reconstruction left at its default.
+            (UNSET_INTENT_RECONSTRUCTION, "1"),
+            ("VOISU_GROQ_TRANSCRIPTION_URL", &groq_transcription),
+            ("VOISU_GROQ_RECONCILIATION_URL", &groq_chat),
+            ("VOISU_DEEPGRAM_TRANSCRIPTION_URL", &deepgram),
+            ("VOISU_TEST_MINIMAL_GRAMMAR_ENDPOINT", &groq_chat),
+            ("VOISU_TEST_DPR_ENDPOINT", &groq_chat),
+            ("VOISU_RECORDING_DEADLINE_MS", "5000"),
+        ];
+        full_environment.extend_from_slice(environment);
+        let daemon = Daemon::start_production_with_env(runtime.path(), &full_environment);
+        Self {
+            runtime,
+            commands,
+            _config_home: config_home,
+            daemon,
+            connections,
+        }
+    }
+
+    fn markers(&self) -> &Path {
+        self.commands.path()
+    }
+
+    /// Stops the daemon and asserts no Groq, Deepgram, grammar or DPR call
+    /// and no stored-key lookup happened.
+    fn assert_no_groq_or_deepgram_call(self, provider: &str) {
+        let diagnostics = self.daemon.terminate_and_stderr();
+        for tool in ["curl", "secret-tool"] {
+            let calls = self.commands.path().join(format!("{tool}.calls"));
+            assert!(
+                !calls.exists(),
+                "{tool} ran while {provider} was on: {}\n{diagnostics}",
+                fs::read_to_string(&calls).unwrap_or_default()
+            );
+        }
+        assert_eq!(
+            self.connections.load(Ordering::SeqCst),
+            0,
+            "a Groq, Deepgram, grammar or DPR endpoint was reached: {diagnostics}"
+        );
+    }
+}
+
+/// The legacy `narilabs = "on"` (no `cloud_model` key) still selects Instant.
+#[test]
+fn narilabs_on_transcribes_alone_with_no_groq_or_deepgram_key_and_no_groq_call() {
+    let narilabs_endpoint = spawn_mock_narilabs_at_free_port("hello from Nari Labs");
+    let daemon = SingleProviderDaemon::start(
+        "narilabs = \"on\"\n",
+        &speech_pw_record(),
+        &[
+            ("VOISU_NARILABS_API_KEY", "nari-secret"),
+            ("VOISU_NARILABS_TRANSCRIPTION_URL", &narilabs_endpoint.url),
+        ],
+    );
+    narilabs_endpoint.serve(daemon.markers());
+    let runtime = daemon.runtime.path();
+
+    let started = voisu(runtime, "start");
+    assert!(started.status.success(), "{}", stderr(&started));
+    wait_for_marker(daemon.markers(), "pw-record.ready");
+    let stopped = voisu(runtime, "stop");
+    assert!(stopped.status.success(), "{}", stderr(&stopped));
+    wait_for_marker(daemon.markers(), "narilabs.closed");
+
+    assert_eq!(
+        fs::read_to_string(daemon.markers().join("clipboard")).unwrap(),
+        "Hello from Nari Labs."
+    );
+    let history = ipc_request(runtime, r#"{"version":1,"command":"history"}"#);
+    assert_eq!(
+        history["history"][0]["selection"], "source_narilabs",
+        "{history}"
+    );
+    assert_eq!(
+        history["history"][0]["final_transcript"], "Hello from Nari Labs.",
+        "{history}"
+    );
+    assert_eq!(
+        fs::read_to_string(daemon.markers().join("narilabs.authorization")).unwrap(),
+        "Bearer nari-secret"
+    );
+    let configure: Value = serde_json::from_str(
+        &fs::read_to_string(daemon.markers().join("narilabs.configure")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(configure["session"]["model"], "qwen3-asr");
+    // The prompt carries the dictionary; the Latin-script hint was dropped
+    // (1a4418c) because the daemon romanizes Devanagari itself.
+    let prompt = configure["session"]["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("Voisu") && !prompt.contains("Devanagari"),
+        "{configure}"
+    );
+    assert!(
+        fs::read_to_string(daemon.markers().join("narilabs.appends"))
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+            >= 1
+    );
+    daemon.assert_no_groq_or_deepgram_call("Nari Labs");
+}
+
+/// Given no speech, Nari Labs returns text anyway (its prompt, read back). The
+/// Cloud speech check refuses the Recording first, as a silent one, whatever
+/// the provider answers.
+#[test]
+fn narilabs_delivers_nothing_for_a_recording_without_speech() {
+    let narilabs_endpoint = spawn_mock_narilabs_at_free_port("words invented from a tone");
+    let daemon = SingleProviderDaemon::start(
+        "cloud_model = \"instant\"\n",
+        TONE_PW_RECORD,
+        &[
+            ("VOISU_NARILABS_API_KEY", "nari-secret"),
+            ("VOISU_NARILABS_TRANSCRIPTION_URL", &narilabs_endpoint.url),
+        ],
+    );
+    narilabs_endpoint.serve(daemon.markers());
+    let runtime = daemon.runtime.path();
+
+    assert!(voisu(runtime, "start").status.success());
+    wait_for_marker(daemon.markers(), "pw-record.ready");
+    let stopped = ipc_request(runtime, r#"{"version":1,"command":"stop"}"#);
+    assert_eq!(stopped["ok"], false, "{stopped}");
+    assert_eq!(stopped["message"], "Didn't hear any words", "{stopped}");
+    let observed = ipc_request(runtime, OVERLAY_STATUS);
+    assert_eq!(
+        observed["overlay_event"]["outcome"], "silent_recording",
+        "{observed}"
+    );
+    assert!(
+        !daemon.markers().join("clipboard").exists(),
+        "a Recording without speech delivered text"
+    );
+    assert_eq!(status_headline(&voisu(runtime, "status")), "Ready\n");
+    daemon.assert_no_groq_or_deepgram_call("Nari Labs");
+}
+
+/// A provider running alone gets the single-provider fixes before
+/// formatting: Devanagari Hinglish is romanized and spelled digit strings
+/// become digits. The legacy `transcriber = "narilabs"` still selects Instant.
+#[test]
+fn narilabs_hinglish_is_romanized_and_spelled_digits_become_numbers() {
+    let narilabs_endpoint = spawn_mock_narilabs_at_free_port(
+        "restart कर दो, version zero point six three point zero पे one eight zero four एमबी है।",
+    );
+    let daemon = SingleProviderDaemon::start(
+        "transcriber = \"narilabs\"\n",
+        &speech_pw_record(),
+        &[
+            ("VOISU_NARILABS_API_KEY", "nari-secret"),
+            ("VOISU_NARILABS_TRANSCRIPTION_URL", &narilabs_endpoint.url),
+        ],
+    );
+    narilabs_endpoint.serve(daemon.markers());
+    let runtime = daemon.runtime.path();
+
+    assert!(voisu(runtime, "start").status.success());
+    wait_for_marker(daemon.markers(), "pw-record.ready");
+    let stopped = voisu(runtime, "stop");
+    assert!(stopped.status.success(), "{}", stderr(&stopped));
+    wait_for_marker(daemon.markers(), "narilabs.closed");
+
+    let expected = "Restart kar do, version 0.63.0 pe 1804 MB hai.";
+    assert_eq!(
+        fs::read_to_string(daemon.markers().join("clipboard")).unwrap(),
+        expected
+    );
+    let history = ipc_request(runtime, r#"{"version":1,"command":"history"}"#);
+    assert_eq!(
+        history["history"][0]["final_transcript"], expected,
+        "{history}"
+    );
+    daemon.assert_no_groq_or_deepgram_call("Nari Labs");
+}
+
+/// Groq and Deepgram output never gets the single-provider fixes.
+#[test]
+fn accurate_keeps_devanagari_and_spelled_digits_as_heard() {
+    let runtime = TempDir::new().unwrap();
+    let source = "restart कर दो, one eight zero four एमबी है।";
+    let _daemon = Daemon::start_with_env(
+        runtime.path(),
+        &[
+            ("VOISU_TEST_DEEPGRAM_TRANSCRIPT", source),
+            ("VOISU_TEST_GROQ_TRANSCRIPT", source),
+        ],
+    );
+
+    assert!(voisu(runtime.path(), "start").status.success());
+    let stopped = ipc_request(runtime.path(), r#"{"version":1,"command":"stop"}"#);
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    let history = ipc_request(runtime.path(), r#"{"version":1,"command":"history"}"#);
+    let delivered = history["history"][0]["final_transcript"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{history}"));
+    assert!(
+        delivered.contains("कर दो, one eight zero four एमबी है"),
+        "{delivered:?}"
+    );
+}
+
+#[test]
+fn doctor_shows_the_cloud_model_and_checks_only_its_keys() {
+    let runtime = TempDir::new().unwrap();
+    let _daemon = Daemon::start(runtime.path());
+    let doctor = |config: &str, environment: &[(&str, &str)]| {
+        let config_home = TempDir::new().unwrap();
+        fs::create_dir_all(config_home.path().join("voisu")).unwrap();
+        fs::write(config_home.path().join("voisu").join("config.toml"), config).unwrap();
+        let mut full_environment = vec![
+            ("VOISU_TEST_READINESS", "pass"),
+            ("VOISU_TEST_SECRET_STORE", "available"),
+        ];
+        full_environment.extend_from_slice(environment);
+        let doctor = voisu_isolated(
+            runtime.path(),
+            config_home.path(),
+            &["doctor"],
+            &full_environment,
+        );
+        assert!(doctor.status.success(), "{}", stderr(&doctor));
+        stdout(&doctor)
+    };
+
+    let instant = doctor(
+        "cloud_model = \"instant\"\n",
+        &[
+            ("VOISU_TEST_STORED_NARILABS_CREDENTIAL", "single-key"),
+            ("VOISU_TEST_AUTH_NARILABS", "authorized"),
+        ],
+    );
+    assert!(
+        instant.ends_with(&format!(
+            "{}{}{}{}",
+            doctor_line("Cloud model", "Instant", "PASS"),
+            doctor_line("Deepgram key", "not used", "OFF"),
+            doctor_line("Groq key", "not used", "OFF"),
+            doctor_line("Nari Labs key", "valid", "PASS"),
+        )),
+        "{instant}"
+    );
+
+    let accurate = doctor(
+        "",
+        &[
+            ("VOISU_TEST_STORED_GROQ_CREDENTIAL", "groq-key"),
+            ("VOISU_TEST_STORED_DEEPGRAM_CREDENTIAL", "deepgram-key"),
+            ("VOISU_TEST_AUTH_GROQ", "authorized"),
+            ("VOISU_TEST_AUTH_DEEPGRAM", "authorized"),
+        ],
+    );
+    assert!(
+        accurate.ends_with(&format!(
+            "{}    (Instant also available: voisu cloud-model instant)\n{}{}",
+            doctor_line("Cloud model", "Accurate", "PASS"),
+            doctor_line("Deepgram key", "valid", "PASS"),
+            doctor_line("Groq key", "valid", "PASS"),
+        )),
+        "{accurate}"
+    );
+}
+
+/// `voisu cloud-model` prints the model, switches it, and switches to Instant
+/// only once a saved Nari Labs key passes its check. Writing it replaces the
+/// legacy `transcriber` setting and keeps every other line.
+#[test]
+fn cloud_model_switches_and_refuses_instant_without_a_passing_nari_key() {
+    let runtime = TempDir::new().unwrap();
+    let config_home = TempDir::new().unwrap();
+    let config_path = config_home.path().join("voisu").join("config.toml");
+    fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    fs::write(
+        &config_path,
+        "transcriber = \"default\"\ntone = \"informal\"\n",
+    )
+    .unwrap();
+    let cli = |arguments: &[&str], environment: &[(&str, &str)]| {
+        voisu_isolated(runtime.path(), config_home.path(), arguments, environment)
+    };
+    let hint = "Instant needs a Nari Labs key. Add one: voisu key set narilabs \
+                (get it at app.narilabs.com/keys)\n";
+
+    let shown = cli(&["cloud-model"], &[]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    assert_eq!(
+        stdout(&shown),
+        "Cloud model: Accurate\n\
+         Groq + Deepgram, with Intent Reconstruction. Best accuracy. Two free keys.\n"
+    );
+
+    let no_key = cli(
+        &["cloud-model", "instant"],
+        &[("VOISU_TEST_SECRET_STORE", "available")],
+    );
+    assert_eq!(no_key.status.code(), Some(1), "{}", stderr(&no_key));
+    assert_eq!(stderr(&no_key), hint);
+
+    let refused = cli(
+        &["cloud-model", "instant"],
+        &[
+            ("VOISU_TEST_SECRET_STORE", "available"),
+            ("VOISU_TEST_STORED_NARILABS_CREDENTIAL", "nari-key"),
+            ("VOISU_TEST_AUTH_NARILABS", "denied"),
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+    assert_eq!(stderr(&refused), "Nari Labs refused this key.\n");
+    assert_eq!(
+        fs::read_to_string(&config_path).unwrap(),
+        "transcriber = \"default\"\ntone = \"informal\"\n",
+        "a refused switch must not touch the config"
+    );
+
+    let switched = cli(
+        &["cloud-model", "instant"],
+        &[
+            ("VOISU_TEST_SECRET_STORE", "available"),
+            ("VOISU_TEST_STORED_NARILABS_CREDENTIAL", "nari-key"),
+            ("VOISU_TEST_AUTH_NARILABS", "authorized"),
+        ],
+    );
+    assert!(switched.status.success(), "{}", stderr(&switched));
+    assert_eq!(
+        stdout(&switched),
+        "Cloud model set to Instant. Your next Recording uses it.\n"
+    );
+    let written = fs::read_to_string(&config_path).unwrap();
+    assert!(written.contains("cloud_model = \"instant\"\n"), "{written}");
+    assert!(written.contains("tone = \"informal\"\n"), "{written}");
+    assert!(!written.contains("transcriber"), "{written}");
+    assert!(!written.to_lowercase().contains("restart"), "{written}");
+
+    let shown = cli(&["cloud-model"], &[]);
+    assert_eq!(
+        stdout(&shown),
+        "Cloud model: Instant\n\
+         Nari Labs. Text in about 0.4 s. Misses more names and jargon. One key.\n"
+    );
+
+    // Accurate needs no Nari Labs key.
+    let accurate = cli(&["cloud-model", "accurate"], &[]);
+    assert!(accurate.status.success(), "{}", stderr(&accurate));
+    assert_eq!(
+        stdout(&accurate),
+        "Cloud model set to Accurate. Your next Recording uses it.\n"
+    );
+    assert!(
+        fs::read_to_string(&config_path)
+            .unwrap()
+            .contains("cloud_model = \"accurate\"\n")
+    );
+
+    let unknown = cli(&["cloud-model", "fast"], &[]);
+    assert_eq!(unknown.status.code(), Some(2), "{}", stderr(&unknown));
+    assert!(
+        stderr(&unknown).contains("cloud-model must be accurate or instant"),
+        "{}",
+        stderr(&unknown)
+    );
+}
+
+/// The Nari Labs key check dials a real socket, which needs the runtime's IO
+/// driver. An unreachable endpoint reads as unreachable, never a panic.
+#[test]
+fn key_check_narilabs_reports_an_unreachable_endpoint_without_panicking() {
+    let runtime = TempDir::new().unwrap();
+    let config_home = TempDir::new().unwrap();
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "ws://127.0.0.1:{}/v1/realtime?intent=transcription",
+        closed.local_addr().unwrap().port()
+    );
+    drop(closed);
+    let checked = voisu_isolated(
+        runtime.path(),
+        config_home.path(),
+        &["key", "check", "narilabs"],
+        &[
+            ("VOISU_TEST_SECRET_STORE", "available"),
+            ("VOISU_TEST_STORED_NARILABS_CREDENTIAL", "nari-key"),
+            ("VOISU_NARILABS_TRANSCRIPTION_URL", &url),
+        ],
+    );
+    assert_eq!(checked.status.code(), Some(4), "{}", stderr(&checked));
+    assert!(
+        stderr(&checked).ends_with("Couldn't reach Nari Labs. Try again.\n"),
+        "{}",
+        stderr(&checked)
+    );
+}
+
+/// A running daemon picks up `voisu cloud-model` at the next Recording
+/// boundary, with no restart, and a Recording already in flight keeps the
+/// model it started with.
+#[test]
+fn a_cloud_model_switch_applies_at_the_next_recording_and_never_mid_recording() {
+    let narilabs_endpoint = spawn_mock_narilabs_at_free_port("hello from Nari Labs");
+    // The daemon starts on Accurate.
+    let daemon = SingleProviderDaemon::start(
+        "",
+        &speech_pw_record(),
+        &[
+            ("VOISU_NARILABS_API_KEY", "nari-secret"),
+            ("VOISU_NARILABS_TRANSCRIPTION_URL", &narilabs_endpoint.url),
+        ],
+    );
+    narilabs_endpoint.serve(daemon.markers());
+    let runtime = daemon.runtime.path();
+    let config_home = daemon._config_home.path();
+    let switch = |model: &str| {
+        let switched = voisu_isolated(
+            runtime,
+            config_home,
+            &["cloud-model", model],
+            &[
+                ("VOISU_TEST_SECRET_STORE", "available"),
+                ("VOISU_TEST_STORED_NARILABS_CREDENTIAL", "nari-secret"),
+                ("VOISU_TEST_AUTH_NARILABS", "authorized"),
+            ],
+        );
+        assert!(switched.status.success(), "{}", stderr(&switched));
+    };
+
+    switch("instant");
+    let started = voisu(runtime, "start");
+    assert!(started.status.success(), "{}", stderr(&started));
+    wait_for_marker(daemon.markers(), "pw-record.ready");
+    // Switching back mid-Recording leaves this Recording on Instant.
+    switch("accurate");
+    let stopped = voisu(runtime, "stop");
+    assert!(stopped.status.success(), "{}", stderr(&stopped));
+    wait_for_marker(daemon.markers(), "narilabs.closed");
+
+    assert_eq!(
+        fs::read_to_string(daemon.markers().join("clipboard")).unwrap(),
+        "Hello from Nari Labs."
+    );
+    let history = ipc_request(runtime, r#"{"version":1,"command":"history"}"#);
+    assert_eq!(
+        history["history"][0]["selection"], "source_narilabs",
+        "{history}"
+    );
+    daemon.assert_no_groq_or_deepgram_call("Nari Labs");
+}
+
+/// Going back from Instant to Accurate on a running daemon: the Recording
+/// after the switch runs Groq and Deepgram again, never Nari Labs, and the
+/// Instant Recording before it called neither.
+#[test]
+fn switching_back_to_accurate_makes_the_next_recording_use_groq_and_deepgram() {
+    let runtime = TempDir::new().unwrap();
+    let commands = TempDir::new().unwrap();
+    let config = TempDir::new().unwrap();
+    fs::create_dir_all(config.path().join("voisu")).unwrap();
+    fs::write(
+        config.path().join("voisu").join("config.toml"),
+        "deepgram_enabled = true\nupdate_check = \"off\"\nstar_prompt = \"off\"\n",
+    )
+    .unwrap();
+    write_fake_command(commands.path(), "pw-record", &speech_pw_record());
+    write_fake_command(commands.path(), "wl-copy", "#!/bin/sh\ncat > /dev/null\n");
+    let narilabs = spawn_mock_narilabs_at_free_port("hello from Nari Labs");
+    let narilabs_url = narilabs.url.clone();
+    narilabs.serve(commands.path());
+    let deepgram_endpoint = spawn_mock_deepgram(
+        commands.path(),
+        MockDeepgramBehavior::Finalize("The account is ready."),
+    );
+    let (groq_endpoint, groq_requests, groq_live_requests, groq_server) =
+        local_groq_chunk_server(vec!["The account is ready."]);
+    let path = format!(
+        "{}:{}",
+        commands.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let config_home = config.path().display().to_string();
+    let _daemon = Daemon::start_production_with_env(
+        runtime.path(),
+        &[
+            ("PATH", &path),
+            ("XDG_CONFIG_HOME", &config_home),
+            ("VOISU_DEEPGRAM_API_KEY", "deepgram-controlled-secret"),
+            ("VOISU_GROQ_API_KEY", "controlled-secret"),
+            ("VOISU_NARILABS_API_KEY", "nari-secret"),
+            ("VOISU_DEEPGRAM_TRANSCRIPTION_URL", &deepgram_endpoint),
+            ("VOISU_GROQ_TRANSCRIPTION_URL", &groq_endpoint),
+            ("VOISU_NARILABS_TRANSCRIPTION_URL", &narilabs_url),
+        ],
+    );
+    let switch = |model: &str| {
+        let switched = voisu_isolated(
+            runtime.path(),
+            config.path(),
+            &["cloud-model", model],
+            &[
+                ("VOISU_TEST_SECRET_STORE", "available"),
+                ("VOISU_TEST_STORED_NARILABS_CREDENTIAL", "nari-secret"),
+                ("VOISU_TEST_AUTH_NARILABS", "authorized"),
+            ],
+        );
+        assert!(switched.status.success(), "{}", stderr(&switched));
+    };
+    let record = |closed: &str| {
+        let ready = commands.path().join("pw-record.ready");
+        let _ = fs::remove_file(&ready);
+        assert!(voisu(runtime.path(), "start").status.success());
+        wait_for_marker(commands.path(), "pw-record.ready");
+        let stopped = voisu(runtime.path(), "stop");
+        assert!(stopped.status.success(), "{}", stderr(&stopped));
+        wait_for_marker(commands.path(), closed);
+        ipc_request(runtime.path(), r#"{"version":1,"command":"history"}"#)
+    };
+
+    switch("instant");
+    let instant = record("narilabs.closed");
+    assert_eq!(
+        instant["history"][0]["selection"], "source_narilabs",
+        "{instant}"
+    );
+    assert_eq!(
+        groq_live_requests.load(Ordering::SeqCst),
+        0,
+        "Instant must not call Groq"
+    );
+    assert!(!commands.path().join("deepgram.closed").exists());
+
+    switch("accurate");
+    let accurate = record("deepgram.closed");
+    assert_ne!(
+        accurate["history"][0]["selection"], "source_narilabs",
+        "{accurate}"
+    );
+    assert_eq!(
+        accurate["history"][0]["final_transcript"], "The account is ready.",
+        "{accurate}"
+    );
+    let requests = groq_requests.recv_timeout(Duration::from_secs(3)).unwrap();
+    groq_server.join().unwrap();
+    assert_eq!(
+        requests.len(),
+        1,
+        "Groq ran for the Accurate Recording only"
+    );
+}
+
+/// A Nari Labs failure reaches Stop as its own runtime message, never the
+/// Groq and Deepgram one, and spent credits are not retried.
+#[test]
+fn narilabs_spent_credits_reach_stop_as_their_own_message() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "ws://127.0.0.1:{}/v1/realtime?intent=transcription",
+        listener.local_addr().unwrap().port()
+    );
+    let upgrades = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&upgrades);
+    thread::spawn(move || {
+        for connection in listener.incoming() {
+            let Ok(mut connection) = connection else {
+                break;
+            };
+            counted.fetch_add(1, Ordering::SeqCst);
+            let mut request = [0_u8; 4096];
+            let _ = std::io::Read::read(&mut connection, &mut request);
+            let _ = std::io::Write::write_all(
+                &mut connection,
+                b"HTTP/1.1 402 Payment Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let daemon = SingleProviderDaemon::start(
+        "cloud_model = \"instant\"\n",
+        &speech_pw_record(),
+        &[
+            ("VOISU_NARILABS_API_KEY", "nari-secret"),
+            ("VOISU_NARILABS_TRANSCRIPTION_URL", &url),
+        ],
+    );
+    let runtime = daemon.runtime.path();
+
+    assert!(voisu(runtime, "start").status.success());
+    wait_for_marker(daemon.markers(), "pw-record.ready");
+    let stopped = ipc_request(runtime, r#"{"version":1,"command":"stop"}"#);
+    assert_eq!(stopped["ok"], false, "{stopped}");
+    assert_eq!(
+        stopped["message"], "Nari Labs credits ran out. Top up, or switch to Accurate.",
+        "{stopped}"
+    );
+    assert_eq!(
+        upgrades.load(Ordering::SeqCst),
+        1,
+        "spent credits were retried"
+    );
+    assert!(!daemon.markers().join("clipboard").exists());
+    daemon.assert_no_groq_or_deepgram_call("Nari Labs");
 }

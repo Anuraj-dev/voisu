@@ -4,8 +4,43 @@
 
 use super::*;
 
-pub struct MergeResultValidator {
-    pipeline: TranscriptDecisionPipeline<GroqReconciliationModel>,
+pub struct MergeResultValidator<M = GroqReconciliationModel> {
+    pipeline: TranscriptDecisionPipeline<M>,
+}
+
+impl MergeResultValidator<NoReconciliationModel> {
+    /// Network-free validation for a single source (Nari Labs alone): no
+    /// reconciliation, repair, or Intent Reconstruction request ever leaves
+    /// the machine. A source that fails the quality check falls back to the
+    /// source itself, as it does when Groq reconciliation fails.
+    pub fn source_only() -> Self {
+        Self {
+            pipeline: TranscriptDecisionPipeline::new(
+                NoReconciliationModel,
+                RECONCILIATION_DEADLINE,
+            ),
+        }
+    }
+}
+
+/// A reconciliation model that refuses every request without any I/O.
+pub struct NoReconciliationModel;
+
+impl ReconciliationModel for NoReconciliationModel {
+    fn request(
+        &mut self,
+        _kind: ReconciliationKind,
+        _sources: Vec<SourceTranscript>,
+        _candidate: Option<MergeResult>,
+        _cancel: Arc<CancelRegistry>,
+    ) -> BoundaryFuture<'_, MergeResult> {
+        Box::pin(async {
+            Err(BoundaryError::new(
+                BoundaryKind::Validation,
+                "cloud reconciliation is off while a single transcriber runs",
+            ))
+        })
+    }
 }
 
 impl MergeResultValidator {
@@ -30,7 +65,7 @@ impl MergeResultValidator {
     }
 }
 
-impl TranscriptValidator for MergeResultValidator {
+impl<M: ReconciliationModel + 'static> TranscriptValidator for MergeResultValidator<M> {
     fn set_dictionary_terms(&mut self, dictionary_terms: Vec<String>) {
         self.pipeline.set_dictionary_terms(dictionary_terms);
     }

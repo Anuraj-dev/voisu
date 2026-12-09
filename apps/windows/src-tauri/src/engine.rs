@@ -94,7 +94,10 @@ impl CloudHost for WindowsCloudHost {
         match (&self.recording_keys, provider) {
             (Some(keys), Provider::Deepgram) => Ok(keys.deepgram.clone()),
             (Some(keys), Provider::Groq) => Ok(keys.groq.clone()),
-            (None, provider) => CredentialManagerStore.load(provider),
+            // Nari Labs is not part of a Windows Recording key pair.
+            (None, provider) | (Some(_), provider @ Provider::Narilabs) => {
+                CredentialManagerStore.load(provider)
+            }
         }
     }
 

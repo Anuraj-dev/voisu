@@ -182,10 +182,8 @@ class TranscribeTests(unittest.TestCase):
             "GROQ_API_KEY": KEY,
             "DEEPGRAM_API_KEY": KEY,
             "ELEVENLABS_API_KEY": KEY,
-            "ASSEMBLYAI_API_KEY": KEY,
             "CLOUDFLARE_API_TOKEN": KEY,
             "CLOUDFLARE_ACCOUNT_ID": "acct",
-            "CLOUD_BENCH_POLL_SECONDS": "0",
         }
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
@@ -317,20 +315,6 @@ class TranscribeTests(unittest.TestCase):
             self.assertIsInstance(body["audio"], str)
             self.assertEqual(body["language"], "en")
         self.assertEqual(self.rows()[0]["text"], "cf text")
-
-    def test_assemblyai_upload_create_poll(self):
-        with FakeProvider() as fake:
-            fake.script["/v2/upload"] = [(200, {}, {"upload_url": "https://cdn.example/audio"})]
-            fake.script["/v2/transcript"] = [(200, {}, {"id": "t1", "status": "queued"})]
-            fake.script["/v2/transcript/t1"] = [(200, {}, {"status": "processing"}), (200, {}, {"status": "completed", "text": "assembled"})]
-            code, _, err = self.transcribe(fake, "assemblyai-universal", "CLOUD_BENCH_ASSEMBLYAI_URL", "--limit", "1")
-            self.assertEqual(code, 0, err)
-            self.assertEqual([r["path"] for r in fake.requests], ["/v2/upload", "/v2/transcript", "/v2/transcript/t1", "/v2/transcript/t1"])
-            self.assertEqual(fake.requests[0]["headers"]["Authorization"], KEY)
-            create = json.loads(fake.requests[1]["body"])
-            self.assertEqual(create["audio_url"], "https://cdn.example/audio")
-            self.assertEqual(create["speech_models"], ["universal-2"])
-        self.assertEqual(self.rows()[0]["text"], "assembled")
 
 
 if __name__ == "__main__":

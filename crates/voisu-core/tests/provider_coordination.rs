@@ -37,6 +37,37 @@ impl ProviderStream for FailingStream {
     }
 }
 
+/// A provider stream whose completion fails with its own public message, as
+/// Nari Labs does when it refuses the key.
+struct PublicFailingStream {
+    provider: Provider,
+    public_message: &'static str,
+}
+
+impl ProviderStream for PublicFailingStream {
+    fn provider(&self) -> Provider {
+        self.provider
+    }
+
+    fn send_audio(&mut self, _chunk: AudioChunk) -> BoundaryFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn abort(self: Box<Self>) -> BoundaryFuture<'static, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn complete(&mut self, _audio: CapturedAudio) -> BoundaryFuture<'_, SourceTranscript> {
+        let public_message = self.public_message;
+        Box::pin(async move {
+            Err(
+                BoundaryError::new(BoundaryKind::Provider, "provider said no")
+                    .with_public_message(public_message),
+            )
+        })
+    }
+}
+
 /// A provider stream that fails while streaming live audio, before finalize.
 struct SendFailingStream {
     provider: Provider,
@@ -619,4 +650,53 @@ async fn provider_completion_carries_each_providers_own_word_evidence() {
     assert_eq!(completion.word_confidences[0].words[2].0, "cache");
     assert_eq!(completion.word_confidences[1].provider, Provider::Groq);
     assert_eq!(completion.word_confidences[1].words[2].1, 0.2);
+}
+
+#[tokio::test]
+async fn the_only_failing_providers_public_message_survives_aggregation() {
+    // Instant runs one Provider: the Deepgram slot is a stand-in that fails
+    // with no public message. The real Provider's reason must reach the user.
+    let error = ProviderCoordinator::start(
+        Duration::from_secs(1),
+        Duration::from_secs(1),
+        ProviderStreams {
+            deepgram: Box::new(FailingStream {
+                provider: Provider::Deepgram,
+                diagnostic: "deepgram disabled",
+                aborts: Arc::new(AtomicUsize::new(0)),
+            }),
+            groq: Box::new(PublicFailingStream {
+                provider: Provider::Narilabs,
+                public_message: "the key was refused",
+            }),
+        },
+    )
+    .complete_with_timings(CapturedAudio::empty())
+    .await
+    .unwrap_err();
+    assert_eq!(error.public_message(), "the key was refused");
+    assert_eq!(error.provider_failures().len(), 2);
+
+    // Two different reasons cannot both be the answer: the generic copy stays.
+    let error = ProviderCoordinator::start(
+        Duration::from_secs(1),
+        Duration::from_secs(1),
+        ProviderStreams {
+            deepgram: Box::new(PublicFailingStream {
+                provider: Provider::Deepgram,
+                public_message: "deepgram reason",
+            }),
+            groq: Box::new(PublicFailingStream {
+                provider: Provider::Groq,
+                public_message: "groq reason",
+            }),
+        },
+    )
+    .complete_with_timings(CapturedAudio::empty())
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.public_message(),
+        BoundaryError::new(BoundaryKind::Provider, "").public_message()
+    );
 }

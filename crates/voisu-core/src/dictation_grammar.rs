@@ -386,8 +386,9 @@ fn try_decimal_span(
 /// (`thirteen thirty pm`) and must stay spoken rather than become digits.
 fn is_time_marker_token(tok: &str) -> bool {
     let (core, _) = token_core(tok);
+    // Dotted markers (`p.m.`) keep their inner dot after `token_core`.
     matches!(
-        ascii_lower(core).as_str(),
+        ascii_lower(core).replace('.', "").as_str(),
         "am" | "pm" | "o'clock" | "oclock" | "o"
     )
 }
@@ -884,6 +885,132 @@ fn is_email_domain_word(tok: &str) -> bool {
         && tok.len() >= 2
         && tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         && tok.chars().any(|c| c.is_ascii_alphanumeric())
+}
+
+// ─── Spelled digit strings (single-provider transcribers only) ──────────────
+
+/// Spelled digit strings → digits, for a provider running alone that writes
+/// `one eight zero four megabytes` where Groq writes `1804 megabytes`. Not
+/// part of [`apply_dictation_grammar`]: Groq and Deepgram output never sees
+/// it.
+///
+/// - A run of three or more single-digit words (`zero`…`nine`, and `oh` past
+///   the first word) becomes the digit string: `two three five zero rupees`
+///   → `2350 rupees`, `four oh four` → `404`.
+/// - A run of two converts only before a currency word this grammar already
+///   knows (`four two dollars` → `42 dollars`); the unit word is kept.
+/// - Runs joined by two or more bare `point`s are a version:
+///   `zero point six three point zero` → `0.63.0`. A single `point` is left
+///   to the decimal rule.
+/// - A run touching any other number word (`twenty one two three`, `one two
+///   three hundred`), a dangling `point`, or a time marker stays spoken, as
+///   does everything inside quote and metalinguistic spans.
+pub(crate) fn apply_spelled_digit_runs(text: &str) -> String {
+    let tokens = word_tokens(text);
+    if tokens.is_empty() {
+        return text.to_owned();
+    }
+    let (_pairs, quote_mask) = quote_pairs_and_skip(&tokens);
+    let meta = metalinguistic_mask(&tokens);
+    let mut out = String::new();
+    let mut last_end = 0usize;
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let Some(m) = try_digit_run_span(&tokens, i, &quote_mask, &meta) else {
+            i += 1;
+            continue;
+        };
+        out.push_str(&text[last_end..tokens[m.start].0]);
+        out.push_str(&m.replacement);
+        last_end = tokens[m.end - 1].1;
+        i = m.end;
+    }
+    if last_end == 0 {
+        return text.to_owned();
+    }
+    out.push_str(&text[last_end..]);
+    out
+}
+
+/// The digit a spelled single-digit word stands for.
+fn spelled_digit(word: &str, allow_oh: bool) -> Option<char> {
+    if word == "oh" {
+        return allow_oh.then_some('0');
+    }
+    small_value(word)
+        .filter(|v| *v < 10)
+        .and_then(|v| char::from_digit(v, 10))
+}
+
+fn try_digit_run_span(
+    tokens: &[(usize, usize, &str)],
+    i: usize,
+    quote_mask: &[bool],
+    meta: &[bool],
+) -> Option<CueSpan> {
+    // The leftmost number word owns the phrase; punctuation after the word
+    // before ends that phrase (`ten, one two three`).
+    if i > 0 && is_numberish_token(tokens[i - 1].2) && token_core(tokens[i - 1].2).1.is_empty() {
+        return None;
+    }
+    let mut groups: Vec<String> = vec![String::new()];
+    let mut j = i;
+    // Punctuation glued to a word ends the phrase there.
+    let mut closed = false;
+    while let Some(tok) = tokens.get(j) {
+        let (core, suffix) = token_core(tok.2);
+        let word = ascii_lower(core);
+        let group = groups.last_mut()?;
+        if let Some(digit) = spelled_digit(&word, j > i) {
+            group.push(digit);
+            j += 1;
+            if !suffix.is_empty() {
+                closed = true;
+                break;
+            }
+        } else if word == "point" && suffix.is_empty() && !group.is_empty() {
+            groups.push(String::new());
+            j += 1;
+        } else {
+            break;
+        }
+    }
+    let end_group_empty = groups.last().is_some_and(String::is_empty);
+    if end_group_empty {
+        // `one two point` with nothing after the point: leave it spoken.
+        return None;
+    }
+    if !closed
+        && let Some(next) = tokens.get(j)
+        && (is_numberish_token(next.2) || is_time_marker_token(next.2))
+    {
+        return None;
+    }
+    let replacement = match groups.len() {
+        1 => {
+            let digits = &groups[0];
+            let before_unit = !closed
+                && tokens
+                    .get(j)
+                    .is_some_and(|t| currency_unit(token_core(t.2).0).is_some());
+            if digits.len() >= 3 || (digits.len() == 2 && before_unit) {
+                digits.clone()
+            } else {
+                return None;
+            }
+        }
+        2 => return None,
+        _ => groups.join("."),
+    };
+    if !span_is_clear(quote_mask, meta, i, j) || !span_interior_bare(tokens, i, j) {
+        return None;
+    }
+    let final_suffix = token_core(tokens[j - 1].2).1;
+    Some(CueSpan {
+        start: i,
+        end: j,
+        replacement: format!("{replacement}{final_suffix}"),
+    })
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -1467,5 +1594,75 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ── Spelled digit strings (single provider only) ──
+
+    fn digits(src: &str) -> String {
+        apply_spelled_digit_runs(src)
+    }
+
+    #[test]
+    fn spelled_digit_runs_of_three_or_more_convert() {
+        assert_eq!(digits("one eight zero four megabytes"), "1804 megabytes");
+        assert_eq!(digits("two three five zero rupees"), "2350 rupees");
+        assert_eq!(digits("Four oh four."), "404.");
+        assert_eq!(digits("call nine eight seven six now"), "call 9876 now");
+        assert_eq!(digits("pin is zero four five, ok"), "pin is 045, ok");
+    }
+
+    #[test]
+    fn two_digit_words_convert_only_before_a_known_currency_word() {
+        assert_eq!(digits("four two dollars"), "42 dollars");
+        assert_eq!(digits("nine nine cents"), "99 cents");
+        assert_eq!(digits("four two megabytes"), "four two megabytes");
+        assert_eq!(digits("one two"), "one two");
+    }
+
+    #[test]
+    fn spelled_versions_join_on_point() {
+        assert_eq!(digits("zero point six three point zero"), "0.63.0");
+        assert_eq!(
+            digits("bump to one point two point three."),
+            "bump to 1.2.3."
+        );
+        assert_eq!(
+            digits("four eight six ten, zero point six three point zero"),
+            "four eight six ten, 0.63.0"
+        );
+        // One `point` is a decimal, left to the decimal rule.
+        assert_eq!(digits("zero point six three"), "zero point six three");
+        assert_eq!(digits("one two point"), "one two point");
+    }
+
+    #[test]
+    fn spelled_digit_runs_leave_prose_and_other_numbers_alone() {
+        for src in [
+            "one or two people",
+            "I have one question",
+            "zero tolerance",
+            "fifteen minutes",
+            "three thirty",
+            "twenty one two three",
+            "one two three hundred",
+            "four eight six ten",
+            "four three zero pm",
+            "four three zero p.m.",
+            "four three zero a.m. tomorrow",
+            "four three zero P.M.",
+            "one, two, three",
+            "the code is quote one two three unquote",
+            "",
+        ] {
+            assert_eq!(digits(src), src, "{src:?} must stay spoken");
+        }
+    }
+
+    #[test]
+    fn spelled_digit_runs_are_not_part_of_the_shared_grammar() {
+        assert_eq!(
+            grammar("one eight zero four megabytes"),
+            "one eight zero four megabytes"
+        );
     }
 }

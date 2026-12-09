@@ -65,7 +65,7 @@ Run `voisu` with no arguments in a terminal. It is a full-screen, keyboard-only 
 | `q` | Quit |
 
 - **Home** shows what matters now: ready to dictate, or the one problem and the single key that fixes it. `d` runs every `voisu doctor` check.
-- **Settings** groups its rows into five sections: **Dictation** (Engine, Trigger Key, Delivery, Overlay), **Transcript** (Writing, Layout, Tone), **Cloud** (your keys and Deepgram), **Local** (Local model, device and unload) and **Voisu** (Run setup, Update check, Star prompt, Star on GitHub). Overlay's Move drags the pill anywhere on screen, with ✓ to save and ✗ to cancel; Reset puts it back at the bottom centre. Each choice is explained beside it, and Settings offers a restart when the service needs one.
+- **Settings** groups its rows into five sections: **Dictation** (Engine, Trigger Key, Delivery, Overlay), **Transcript** (Writing, Layout, Tone), **Cloud** (your keys, Deepgram and the Cloud model), **Local** (Local model, device and unload) and **Voisu** (Run setup, Update check, Star prompt, Star on GitHub). Overlay's Move drags the pill anywhere on screen, with ✓ to save and ✗ to cancel; Reset puts it back at the bottom centre. Each choice is explained beside it, and Settings offers a restart when the service needs one.
 - **Dictionary** holds the words Voisu should spell your way. `a` adds, `d` removes. Local mode on the Whisper-based model also hands your words to the model as a hint before it transcribes, and corrects by sound: a name it wrote as it heard it ("voice you") becomes your entry ("Voisu") when the entry has two or more syllables. Cloud mode corrects exact spellings only.
 - **History** lists recent Recordings. `c` copies one.
 
@@ -88,6 +88,8 @@ On the Settings tab, rows sit under section headings in the order below. `↑` `
 | | Tone | How casual your words read | Formal, Informal (btw, no final full stop) | `voisu tone formal\|informal` |
 | Cloud | Groq key, Deepgram key | `↵` enters a new key, checked before it is saved | | `voisu key set groq\|deepgram` |
 | | Deepgram | Uses Deepgram alongside Groq, for technical words. Off uses Groq alone | On, Off | `voisu deepgram on\|off` |
+| | Nari Labs key | `↵` enters a new key, checked before it is saved | | `voisu key set narilabs` |
+| | Cloud model | Accurate: Groq + Deepgram, with Intent Reconstruction. Instant: Nari Labs alone, text in about 0.4 s, misses more names and jargon. Your next Recording uses it | Accurate, Instant | `voisu cloud-model accurate\|instant` |
 | Local | Local model | Which Local model runs | Auto, Accurate, Fast | `voisu local-model auto\|accurate\|fast` |
 | | Local device | Where the Local model runs | Auto, GPU, CPU | `voisu local-device auto\|gpu\|cpu` |
 | | Local unload | When an idle Local model frees its memory | Never, After 30 min, After 1 hour | `voisu local-unload off\|SECONDS` |
