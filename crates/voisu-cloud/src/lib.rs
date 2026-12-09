@@ -15,9 +15,10 @@ use std::time::Duration;
 use voisu_core::{
     AudioChunk, BoundaryError, BoundaryFuture, BoundaryKind, CancelRegistry, CapturedAudio,
     Credential, IntentReconstructionAttempt, IntentReconstructionRequest, MergeResult,
-    PreparedTranscriptDecision, Provider, ProviderAuthenticator, ProviderKeyStatus, ProviderStream,
-    ProviderWordConfidences, ReconciliationKind, ReconciliationModel, SourceTranscript,
-    TranscriptDecision, TranscriptDecisionPipeline, TranscriptProvider, TranscriptValidator,
+    NarilabsFailure, PreparedTranscriptDecision, Provider, ProviderAuthenticator,
+    ProviderKeyStatus, ProviderStream, ProviderWordConfidences, ReconciliationKind,
+    ReconciliationModel, SourceTranscript, TranscriptDecision, TranscriptDecisionPipeline,
+    TranscriptProvider, TranscriptValidator,
 };
 
 use process::*;

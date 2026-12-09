@@ -1,8 +1,8 @@
 // Nari Labs transcript provider: realtime WebSocket transcription with
 // `qwen3-asr`, plus the connect-and-configure key probe.
 //
-// Opt-in for testing. While the `narilabs` setting is on, the daemon runs this
-// provider alone in place of Groq and Deepgram. The stream shape mirrors
+// The Instant Cloud model: while `cloud_model = "instant"`, the daemon runs
+// this provider alone in place of Groq and Deepgram. The stream shape mirrors
 // `deepgram.rs`: one long-lived I/O task per Recording, adopted by the
 // cleanup supervisor on drop, redialed only before any audio was delivered.
 
@@ -79,7 +79,7 @@ impl NarilabsProvider {
 impl TranscriptProvider for NarilabsProvider {
     fn start(&mut self, _recording_id: u64) -> Result<Box<dyn ProviderStream>, BoundaryError> {
         let credential = self.host.load_credential(Provider::Narilabs)?;
-        let url = narilabs_streaming_url(&narilabs_base_url())?;
+        let url = narilabs_endpoint()?;
         let configure = narilabs_session_configure(
             narilabs_language(&self.language),
             &narilabs_session_prompt(&self.prompt),
@@ -106,9 +106,28 @@ fn narilabs_prompt_echo(glossary: &str) -> PromptEcho {
     PromptEcho::new(glossary, &[])
 }
 
-fn narilabs_base_url() -> String {
-    std::env::var("VOISU_NARILABS_TRANSCRIPTION_URL")
-        .unwrap_or_else(|_| NARILABS_DEFAULT_URL.to_owned())
+/// The realtime endpoint: Nari Labs itself, or a `VOISU_NARILABS_TRANSCRIPTION_URL`
+/// override for tests and local mocks.
+fn narilabs_endpoint() -> Result<String, BoundaryError> {
+    match std::env::var("VOISU_NARILABS_TRANSCRIPTION_URL") {
+        Ok(url) => narilabs_override_url(&url),
+        Err(_) => narilabs_streaming_url(NARILABS_DEFAULT_URL),
+    }
+}
+
+/// An endpoint override receives the key in its `Authorization` header, so a
+/// stray environment variable must not be able to send it anywhere but this
+/// machine: only a loopback host is accepted.
+pub fn narilabs_override_url(base: &str) -> Result<String, BoundaryError> {
+    let url = narilabs_streaming_url(base)?;
+    let loopback = url::Url::parse(&url).is_ok_and(|parsed| parsed_host_is_loopback(&parsed));
+    if !loopback {
+        return Err(BoundaryError::new(
+            BoundaryKind::Provider,
+            "VOISU_NARILABS_TRANSCRIPTION_URL must point at a loopback host",
+        ));
+    }
+    Ok(url)
 }
 
 /// Validates the realtime endpoint: `wss`, or plaintext `ws` on loopback only,
@@ -181,6 +200,39 @@ fn narilabs_commit_message() -> String {
     format!(r#"{{"type":"input_audio_buffer.commit","event_id":"{NARILABS_COMMIT_EVENT_ID}"}}"#)
 }
 
+/// A Nari Labs failure with its category's runtime message as the public
+/// error. Key and credit failures are permanent: redialing cannot fix them.
+fn narilabs_failure(failure: NarilabsFailure, diagnostic: impl Into<String>) -> BoundaryError {
+    let error = BoundaryError::new(BoundaryKind::Provider, diagnostic)
+        .with_public_message(failure.runtime_message());
+    match failure {
+        NarilabsFailure::Rejected | NarilabsFailure::NoCredits => error.permanent(),
+        NarilabsFailure::Unreachable => error,
+    }
+}
+
+/// Every failure leaving a Nari Labs stream carries one of the three runtime
+/// messages; one not already categorized is `Unreachable`.
+fn categorized(error: BoundaryError) -> BoundaryError {
+    if NarilabsFailure::from_runtime_message(error.public_message()).is_some() {
+        error
+    } else {
+        error.with_public_message(NarilabsFailure::Unreachable.runtime_message())
+    }
+}
+
+/// The category of an HTTP status refusing the websocket upgrade.
+fn narilabs_http_failure(status: u16) -> NarilabsFailure {
+    match status {
+        401 | 403 => NarilabsFailure::Rejected,
+        // 402 is the documented out-of-credits answer; whether spent credits
+        // can also come back as 429 is unverified, and a 429 at dial time is
+        // not a transient blip a redial would fix either way.
+        402 | 429 => NarilabsFailure::NoCredits,
+        _ => NarilabsFailure::Unreachable,
+    }
+}
+
 /// Turns a server `error` event into a provider failure. Matches on `code`
 /// only; `message` is free text and may change.
 fn narilabs_error_event(message: &serde_json::Value) -> BoundaryError {
@@ -188,30 +240,31 @@ fn narilabs_error_event(message: &serde_json::Value) -> BoundaryError {
         .pointer("/error/code")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("UNKNOWN");
-    let error = BoundaryError::new(BoundaryKind::Provider, format!("Nari Labs reported {code}"));
-    match code {
-        "INVALID_API_KEY" => {
-            error.with_public_message("Nari Labs rejected the key; run: voisu key set narilabs")
-        }
-        "INSUFFICIENT_CREDITS" => error.with_public_message("Nari Labs is out of credits"),
-        "CONCURRENCY_LIMIT_EXCEEDED" | "UPSTREAM_RATE_LIMITED" => {
-            error.with_public_message("Nari Labs is rate limiting; try again shortly")
-        }
-        _ => error,
-    }
+    let failure = match code {
+        "INVALID_API_KEY" => NarilabsFailure::Rejected,
+        "INSUFFICIENT_CREDITS" => NarilabsFailure::NoCredits,
+        _ => NarilabsFailure::Unreachable,
+    };
+    narilabs_failure(failure, format!("Nari Labs reported {code}"))
 }
 
 /// Assembles the Transcript from `transcript.completed` events. A long
 /// Recording yields several items (the server auto-commits at 36 s with
 /// `commit_reason: "max_duration"`); their texts are joined with one space in
-/// first-seen item order. Partials only register an item as owed: they are
-/// never part of the Transcript. Each item is stripped of any read-back of the
-/// session prompt.
+/// the order the server committed them, which is the order they were spoken.
+/// Events for different items can interleave (a partial of a later item
+/// before the earlier item's `committed`), so arrival order is not speech
+/// order. An item never committed (only possible when input ended with
+/// `commit_empty`) follows, in first-seen order. Partials only register an
+/// item as owed: they are never part of the Transcript. Each item is stripped
+/// of any read-back of the session prompt.
 #[derive(Default)]
 pub(super) struct NarilabsTranscriptAccumulator {
     echo: PromptEcho,
     /// Every item_id the server referenced, in first-seen order.
     seen_items: Vec<String>,
+    /// Item ids in `input_audio_buffer.committed` order.
+    committed_items: Vec<String>,
     /// Final text per completed item_id.
     completed: std::collections::HashMap<String, String>,
     /// Set once the end-of-input commit went out; only acknowledgements after
@@ -263,6 +316,9 @@ impl NarilabsTranscriptAccumulator {
         let ours = match item_id {
             Some(item_id) => {
                 self.note_item(item_id);
+                if !self.committed_items.iter().any(|item| item == item_id) {
+                    self.committed_items.push(item_id.to_owned());
+                }
                 client_event_id == Some(NARILABS_COMMIT_EVENT_ID)
             }
             None => client_event_id.is_none_or(|id| id == NARILABS_COMMIT_EVENT_ID),
@@ -282,8 +338,13 @@ impl NarilabsTranscriptAccumulator {
     }
 
     pub(super) fn text(&self) -> String {
-        self.seen_items
+        let uncommitted = self
+            .seen_items
             .iter()
+            .filter(|item| !self.committed_items.contains(item));
+        self.committed_items
+            .iter()
+            .chain(uncommitted)
             .filter_map(|item| self.completed.get(item))
             .map(|text| self.echo.strip(text))
             .filter(|text| !text.is_empty())
@@ -410,7 +471,7 @@ impl ProviderStream for NarilabsStream {
                 let joined = io_task.await;
                 self.io_tasks.pop_front();
                 if let Ok(Err(error)) = joined {
-                    stored_failure = Err(error);
+                    stored_failure = Err(categorized(error));
                 }
             }
             stored_failure
@@ -421,10 +482,10 @@ impl ProviderStream for NarilabsStream {
         Box::pin(async move {
             let pcm = audio.pcm_s16le_mono_16khz();
             if self.streamed_bytes > pcm.len() {
-                return Err(BoundaryError::new(
+                return Err(categorized(BoundaryError::new(
                     BoundaryKind::Provider,
                     "Nari Labs stream exceeded the finalized Recording",
-                ));
+                )));
             }
             if let Some(outbound) = self.outbound.take() {
                 let tail = &pcm[self.streamed_bytes..];
@@ -438,9 +499,15 @@ impl ProviderStream for NarilabsStream {
             while let Some(io_task) = self.io_tasks.front_mut() {
                 let joined = io_task.await;
                 self.io_tasks.pop_front();
-                joined.map_err(|_| {
-                    BoundaryError::new(BoundaryKind::Provider, "Nari Labs streaming task failed")
-                })??;
+                joined
+                    .map_err(|_| {
+                        BoundaryError::new(
+                            BoundaryKind::Provider,
+                            "Nari Labs streaming task failed",
+                        )
+                    })
+                    .and_then(|result| result)
+                    .map_err(categorized)?;
             }
             Ok(SourceTranscript {
                 provider: Provider::Narilabs,
@@ -512,7 +579,9 @@ async fn narilabs_ws_sessions(
                     if cancel.is_cancelled() {
                         return Ok(());
                     }
-                    if reconnects_left == 0 {
+                    // A refused key or spent credits answer the same way on
+                    // every dial.
+                    if reconnects_left == 0 || error.is_permanent() {
                         return Err(error);
                     }
                     reconnects_left -= 1;
@@ -584,13 +653,12 @@ async fn narilabs_ws_connect_cancellable(
         tokio::select! {
             result = &mut connect => {
                 let (socket, _response) = result.map_err(|error| match error {
-                    tokio_tungstenite::tungstenite::Error::Http(response)
-                        if matches!(response.status().as_u16(), 401 | 403) =>
-                    {
-                        BoundaryError::new(BoundaryKind::Provider, "Nari Labs rejected the key")
-                            .with_public_message(
-                                "Nari Labs rejected the key; run: voisu key set narilabs",
-                            )
+                    tokio_tungstenite::tungstenite::Error::Http(response) => {
+                        let status = response.status().as_u16();
+                        narilabs_failure(
+                            narilabs_http_failure(status),
+                            format!("Nari Labs refused the websocket upgrade: HTTP {status}"),
+                        )
                     }
                     _ => BoundaryError::new(BoundaryKind::Provider, "Nari Labs websocket connect failed"),
                 })?;
@@ -824,7 +892,7 @@ pub(super) fn ingest_narilabs_message(
 /// means the key works; no audio is ever sent. Transport trouble is
 /// `Unreachable`, never a wrong-key verdict.
 pub async fn narilabs_key_status(credential: Credential) -> ProviderKeyStatus {
-    let Ok(url) = narilabs_streaming_url(&narilabs_base_url()) else {
+    let Ok(url) = narilabs_endpoint() else {
         return ProviderKeyStatus::Unreachable;
     };
     tokio::time::timeout(NARILABS_PROBE_DEADLINE, narilabs_probe(&url, &credential))
@@ -842,10 +910,10 @@ pub(super) async fn narilabs_probe(url: &str, credential: &Credential) -> Provid
     let mut socket = match tokio_tungstenite::connect_async(request).await {
         Ok((socket, _response)) => socket,
         Err(Error::Http(response)) => {
-            return match response.status().as_u16() {
-                402 => ProviderKeyStatus::QuotaExhausted,
-                429 => ProviderKeyStatus::RateLimited,
-                status => ProviderKeyStatus::classify(status, false),
+            return match narilabs_http_failure(response.status().as_u16()) {
+                NarilabsFailure::Rejected => ProviderKeyStatus::InvalidKey,
+                NarilabsFailure::NoCredits => ProviderKeyStatus::QuotaExhausted,
+                NarilabsFailure::Unreachable => ProviderKeyStatus::Unreachable,
             };
         }
         Err(_) => return ProviderKeyStatus::Unreachable,
@@ -1162,8 +1230,9 @@ mod tests {
                     "input_audio_buffer.commit" => {
                         // The auto-commit's acknowledgement lands after Voisu's
                         // commit went out; it must not end input early.
+                        // The client checks for the end after every message,
+                        // so no pause is needed for an early end to show.
                         send(&mut socket, committed("item-a", None)).await;
-                        tokio::time::sleep(Duration::from_millis(150)).await;
                         send(
                             &mut socket,
                             committed("item-b", Some(NARILABS_COMMIT_EVENT_ID)),
@@ -1265,10 +1334,7 @@ mod tests {
             }
             send(&mut socket, error_event(error_code)).await;
             drain_until_close(&mut socket).await;
-            // A fatal server error is never redialed.
-            tokio::time::timeout(Duration::from_millis(800), listener.accept())
-                .await
-                .is_err()
+            listener
         });
         let reaper = CleanupSupervisor::new();
         let mut stream = test_stream(&url, Duration::from_secs(2), &reaper);
@@ -1278,15 +1344,24 @@ mod tests {
             .await
             .expect_err("a server error must fail the Recording visibly");
         drop(stream);
-        assert!(
-            server.await.unwrap(),
-            "the provider redialed after a fatal error"
-        );
+        assert_no_redial(server.await.unwrap());
         error
     }
 
+    /// Asserts nothing dialed `listener` again. Call only once the stream's
+    /// I/O task has finished (`complete()` returned): any redial it made has
+    /// by then finished its TCP handshake, so it waits in the accept backlog.
+    fn assert_no_redial(listener: tokio::net::TcpListener) {
+        let listener = listener.into_std().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        match listener.accept() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            other => panic!("the provider redialed: {other:?}"),
+        }
+    }
+
     #[tokio::test]
-    async fn invalid_api_key_fails_with_the_fix() {
+    async fn invalid_api_key_fails_as_rejected() {
         let error = recording_with_server_error("INVALID_API_KEY", false).await;
         assert_eq!(error.kind(), BoundaryKind::Provider);
         assert!(
@@ -1296,19 +1371,90 @@ mod tests {
         );
         assert_eq!(
             error.public_message(),
-            "Nari Labs rejected the key; run: voisu key set narilabs"
+            NarilabsFailure::Rejected.runtime_message()
         );
     }
 
     #[tokio::test]
-    async fn insufficient_credits_mid_recording_fails_visibly() {
+    async fn insufficient_credits_mid_recording_fails_as_no_credits() {
         let error = recording_with_server_error("INSUFFICIENT_CREDITS", true).await;
         assert!(
             error.diagnostic().contains("INSUFFICIENT_CREDITS"),
             "{}",
             error.diagnostic()
         );
-        assert_eq!(error.public_message(), "Nari Labs is out of credits");
+        assert_eq!(
+            error.public_message(),
+            NarilabsFailure::NoCredits.runtime_message()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rate_limited_session_fails_as_unreachable() {
+        let error = recording_with_server_error("UPSTREAM_RATE_LIMITED", true).await;
+        assert_eq!(
+            error.public_message(),
+            NarilabsFailure::Unreachable.runtime_message()
+        );
+    }
+
+    /// Refuses one websocket upgrade with `status`, then reports whether the
+    /// stream dialed again.
+    async fn recording_refused_at_upgrade(status: u16) -> BoundaryError {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (listener, url) = mock_listener().await;
+        let server = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !request.ends_with(b"\r\n\r\n") {
+                let read = tcp.read(&mut buffer).await.unwrap();
+                assert!(read > 0, "client closed before its upgrade request");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            tcp.write_all(
+                format!(
+                    "HTTP/1.1 {status} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            tcp.shutdown().await.unwrap();
+            listener
+        });
+        let reaper = CleanupSupervisor::new();
+        let mut stream = test_stream(&url, Duration::from_secs(2), &reaper);
+        let error = stream
+            .complete(CapturedAudio::new(vec![1u8; 64]))
+            .await
+            .expect_err("a refused upgrade must fail the Recording");
+        drop(stream);
+        assert_no_redial(server.await.unwrap());
+        error
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_or_spent_credits_at_upgrade_fail_once_without_a_redial() {
+        for (status, failure) in [
+            (401, NarilabsFailure::Rejected),
+            (403, NarilabsFailure::Rejected),
+            (402, NarilabsFailure::NoCredits),
+            (429, NarilabsFailure::NoCredits),
+        ] {
+            let error = recording_refused_at_upgrade(status).await;
+            assert!(error.is_permanent(), "HTTP {status}");
+            assert_eq!(
+                error.public_message(),
+                failure.runtime_message(),
+                "HTTP {status}"
+            );
+            assert!(
+                error.diagnostic().contains(&status.to_string()),
+                "{}",
+                error.diagnostic()
+            );
+        }
     }
 
     #[tokio::test]
@@ -1325,13 +1471,14 @@ mod tests {
             (configure, appended)
         });
         let reaper = CleanupSupervisor::new();
-        let started = std::time::Instant::now();
         let mut stream = test_stream(&url, Duration::from_millis(300), &reaper);
         stream.send_audio(AudioChunk(vec![1u8; 64])).await.unwrap();
         let error = stream
             .complete(CapturedAudio::new(vec![1u8; 64]))
             .await
             .expect_err("a missing session.configured must fail");
+        // The configure deadline's own failure, not the close grace's or a
+        // connect deadline's: that alone shows which bound fired.
         assert!(
             error
                 .diagnostic()
@@ -1339,7 +1486,10 @@ mod tests {
             "{}",
             error.diagnostic()
         );
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(
+            error.public_message(),
+            NarilabsFailure::Unreachable.runtime_message()
+        );
         let (configure, appended) = server.await.unwrap();
         assert_eq!(configure["type"], "session.configure");
         assert!(!appended, "audio went out before session.configured");
@@ -1359,14 +1509,11 @@ mod tests {
             let first = next_json(&mut socket).await.unwrap();
             assert_eq!(first["type"], "input_audio_buffer.append");
             drop(socket);
-            tokio::time::timeout(Duration::from_secs(1), listener.accept())
-                .await
-                .is_err()
+            listener
         });
         let reaper = CleanupSupervisor::new();
         let mut stream = test_stream(&url, Duration::from_secs(2), &reaper);
         stream.send_audio(AudioChunk(vec![1u8; 64])).await.unwrap();
-        let no_redial = server.await.unwrap();
         let error = stream
             .complete(CapturedAudio::new(vec![1u8; 128]))
             .await
@@ -1376,7 +1523,8 @@ mod tests {
             "{}",
             error.diagnostic()
         );
-        assert!(no_redial, "audio already delivered must never be replayed");
+        // Audio already delivered must never be replayed on a new dial.
+        assert_no_redial(server.await.unwrap());
     }
 
     #[tokio::test]
@@ -1448,6 +1596,37 @@ mod tests {
         accumulator.ingest_completed("c", "");
         assert!(accumulator.termination_satisfied());
         assert_eq!(accumulator.text(), "First. Second.");
+    }
+
+    /// Events for two items interleave: the later item's partial and final
+    /// text arrive before the earlier item's acknowledgement. Speech order is
+    /// commit order, not arrival order.
+    #[test]
+    fn items_join_in_commit_order_whatever_order_their_events_arrive() {
+        let mut accumulator = NarilabsTranscriptAccumulator::default();
+        accumulator.mark_commit_sent();
+        accumulator.ingest_partial("b");
+        accumulator.ingest_completed("b", "Second.");
+        accumulator.ingest_completed("a", "First.");
+        accumulator.ingest_commit_reply(Some("a"), None);
+        accumulator.ingest_commit_reply(Some("b"), Some(NARILABS_COMMIT_EVENT_ID));
+        assert!(accumulator.termination_satisfied());
+        assert_eq!(accumulator.text(), "First. Second.");
+    }
+
+    #[test]
+    fn an_endpoint_override_must_be_loopback() {
+        assert!(narilabs_override_url("ws://127.0.0.1:9/v1/realtime").is_ok());
+        assert!(narilabs_override_url("ws://localhost:9/v1/realtime").is_ok());
+        assert!(narilabs_override_url("wss://[::1]:9/v1/realtime").is_ok());
+        for url in [
+            NARILABS_DEFAULT_URL,
+            "wss://attacker.example/v1/realtime",
+            "wss://localhost.attacker.example/v1/realtime",
+            "https://10.0.0.1/v1/realtime",
+        ] {
+            assert!(narilabs_override_url(url).is_err(), "{url}");
+        }
     }
 
     #[test]

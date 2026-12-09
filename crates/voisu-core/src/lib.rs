@@ -4378,6 +4378,10 @@ impl ProviderCoordinator {
         let mut transcripts = Vec::new();
         let mut timings_ms = Vec::new();
         let mut provider_failures: Vec<ProviderFailure> = Vec::new();
+        // Each failed completion's own public message, when it set one (e.g.
+        // Nari Labs saying the key was refused). Kept so the aggregated error
+        // below can still tell the user why, instead of the generic copy.
+        let mut public_messages: Vec<&'static str> = Vec::new();
         // A failure aborting the losing (deadline) stream. It becomes the error
         // ONLY when no provider succeeded; when a winner exists it must never
         // erase that winner, so it is instead annotated onto the loser's entry.
@@ -4406,11 +4410,14 @@ impl ProviderCoordinator {
                                 });
                                 transcripts.push(source);
                             }
-                            Err(error) => provider_failures.push(ProviderFailure::new(
-                                deepgram_provider,
-                                ProviderFailureStage::Completion,
-                                error.diagnostic().to_owned(),
-                            )),
+                            Err(error) => {
+                                public_messages.extend(error.public_message);
+                                provider_failures.push(ProviderFailure::new(
+                                    deepgram_provider,
+                                    ProviderFailureStage::Completion,
+                                    error.diagnostic().to_owned(),
+                                ));
+                            }
                         }
                     }
                     result = &mut groq_completion, if !groq_done => {
@@ -4423,11 +4430,14 @@ impl ProviderCoordinator {
                                 });
                                 transcripts.push(source);
                             }
-                            Err(error) => provider_failures.push(ProviderFailure::new(
-                                groq_provider,
-                                ProviderFailureStage::Completion,
-                                error.diagnostic().to_owned(),
-                            )),
+                            Err(error) => {
+                                public_messages.extend(error.public_message);
+                                provider_failures.push(ProviderFailure::new(
+                                    groq_provider,
+                                    ProviderFailureStage::Completion,
+                                    error.diagnostic().to_owned(),
+                                ));
+                            }
                         }
                     }
                     _ = &mut deadline => {
@@ -4513,7 +4523,15 @@ impl ProviderCoordinator {
                             .collect::<Vec<_>>()
                             .join("; ")
                     };
-                    BoundaryError::new(BoundaryKind::Provider, detail)
+                    let error = BoundaryError::new(BoundaryKind::Provider, detail);
+                    // One explicit reason, shared by every failure that gave
+                    // one, is the user's answer; conflicting ones fall back to
+                    // the generic copy.
+                    public_messages.dedup();
+                    match public_messages.as_slice() {
+                        [message] => error.with_public_message(message),
+                        _ => error,
+                    }
                 }
             };
             Err(error.with_provider_failures(provider_failures))

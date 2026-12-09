@@ -13877,3 +13877,54 @@ fn a_cloud_model_switch_applies_at_the_next_recording_and_never_mid_recording() 
     daemon.assert_no_groq_or_deepgram_call("Nari Labs");
 }
 
+/// A Nari Labs failure reaches Stop as its own runtime message, never the
+/// Groq and Deepgram one, and spent credits are not retried.
+#[test]
+fn narilabs_spent_credits_reach_stop_as_their_own_message() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "ws://127.0.0.1:{}/v1/realtime?intent=transcription",
+        listener.local_addr().unwrap().port()
+    );
+    let upgrades = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&upgrades);
+    thread::spawn(move || {
+        for connection in listener.incoming() {
+            let Ok(mut connection) = connection else {
+                break;
+            };
+            counted.fetch_add(1, Ordering::SeqCst);
+            let mut request = [0_u8; 4096];
+            let _ = std::io::Read::read(&mut connection, &mut request);
+            let _ = std::io::Write::write_all(
+                &mut connection,
+                b"HTTP/1.1 402 Payment Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let daemon = SingleProviderDaemon::start(
+        "cloud_model = \"instant\"\n",
+        &speech_pw_record(),
+        &[
+            ("VOISU_NARILABS_API_KEY", "nari-secret"),
+            ("VOISU_NARILABS_TRANSCRIPTION_URL", &url),
+        ],
+    );
+    let runtime = daemon.runtime.path();
+
+    assert!(voisu(runtime, "start").status.success());
+    wait_for_marker(daemon.markers(), "pw-record.ready");
+    let stopped = ipc_request(runtime, r#"{"version":1,"command":"stop"}"#);
+    assert_eq!(stopped["ok"], false, "{stopped}");
+    assert_eq!(
+        stopped["message"], "Nari Labs credits ran out. Top up, or switch to Accurate.",
+        "{stopped}"
+    );
+    assert_eq!(
+        upgrades.load(Ordering::SeqCst),
+        1,
+        "spent credits were retried"
+    );
+    assert!(!daemon.markers().join("clipboard").exists());
+    daemon.assert_no_groq_or_deepgram_call("Nari Labs");
+}
