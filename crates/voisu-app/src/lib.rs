@@ -13,6 +13,7 @@ pub mod focus;
 pub mod history_view;
 pub mod hyprland_bindings;
 pub mod instant_gate;
+pub mod instant_notice;
 pub mod journal;
 pub mod local_dev_cli;
 pub mod local_doctor;

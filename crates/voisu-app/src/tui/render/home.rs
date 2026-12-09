@@ -5,8 +5,8 @@ use ratatui::text::Line;
 use super::super::keys::{self, Action};
 use super::super::look::{Look, Tone};
 use super::super::model::{
-    App, CHECK_ACTION_COLUMN, CHECK_VALUE_COLUMN, CheckLine, Fix, HERO_HEIGHT, Hero, ServiceVerb,
-    delivery_value, layout_label, tone_label, writing_label,
+    App, CHECK_ACTION_COLUMN, CHECK_VALUE_COLUMN, CheckLine, Fix, HERO_HEIGHT, Hero, HomeNotice,
+    ServiceVerb, delivery_value, layout_label, tone_label, writing_label,
 };
 use super::super::text;
 use super::{Pieces, single};
@@ -27,24 +27,56 @@ pub(super) fn lines(app: &App, look: &Look, width: usize, height: usize) -> Vec<
         ));
     } else {
         lines.extend(summary_rows(app, look, width));
-        if let Some(version) = &app.update_available {
-            let notice = crate::update_notice::notice_line(version);
+        if let Some(notice) = app.home_notice() {
+            let (text, tone) = notice_text(app, notice, width);
             lines.push(Line::default());
-            lines.push(single(
-                look,
-                &format!(
-                    "{INDENT}{}",
-                    text::fit(&notice, width.saturating_sub(INDENT.len()))
-                ),
-                Tone::Accent,
-            ));
-        }
-        if app.star_line() {
-            lines.push(Line::default());
-            lines.push(single(look, &star_line(width), Tone::Accent));
+            lines.extend(text.iter().map(|line| single(look, line, tone)));
         }
     }
     lines
+}
+
+/// The notice's lines and tone. The failure and the introduction wrap rather
+/// than cut, so their copy and keys survive a narrow terminal.
+fn notice_text(app: &App, notice: HomeNotice, width: usize) -> (Vec<String>, Tone) {
+    let room = width.saturating_sub(INDENT.len());
+    let wrapped = |line: String, tone| {
+        let lines = text::wrap(&line, room.max(1)).into_iter();
+        (lines.map(|line| format!("{INDENT}{line}")).collect(), tone)
+    };
+    match notice {
+        HomeNotice::Failure {
+            failure,
+            can_switch,
+        } => {
+            let hint = if can_switch {
+                "  ↵ switch to Accurate"
+            } else {
+                ""
+            };
+            wrapped(
+                format!("{}{hint}", failure.runtime_message()),
+                Tone::Failure,
+            )
+        }
+        HomeNotice::InstantIntro => wrapped(
+            format!(
+                "{}  {}",
+                crate::instant_notice::HOME_LINE,
+                crate::instant_notice::HOME_KEYS
+            ),
+            Tone::Accent,
+        ),
+        HomeNotice::Update => {
+            let version = app.update_available.as_deref().unwrap_or_default();
+            let line = crate::update_notice::notice_line(version);
+            (
+                vec![format!("{INDENT}{}", text::fit(&line, room))],
+                Tone::Accent,
+            )
+        }
+        HomeNotice::Star => (vec![star_line(width)], Tone::Accent),
+    }
 }
 
 /// `Enjoying Voisu?` with its star and close keys, or the shorter keys when

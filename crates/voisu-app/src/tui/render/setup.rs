@@ -226,10 +226,22 @@ fn key_lines(
     look: &Look,
     width: usize,
 ) -> (Vec<Line<'static>>, Option<(u16, u16)>) {
-    let mut lines = title_lines(look, "Paste your keys");
+    let one = keys.fields.len() == 1;
+    let mut lines = title_lines(
+        look,
+        if one {
+            "Paste your key"
+        } else {
+            "Paste your keys"
+        },
+    );
     lines.extend(wrapped(
         look,
-        "Voisu sends your voice to these services to turn it into text.",
+        if one {
+            "Voisu sends your voice to this service to turn it into text."
+        } else {
+            "Voisu sends your voice to these services to turn it into text."
+        },
         width,
         Tone::Dim,
     ));
@@ -610,6 +622,40 @@ mod tests {
                         .to_owned(),
                 ),
             }),
+        }
+    }
+
+    #[test]
+    fn the_cloud_model_step_and_the_instant_keys_screen_render_in_every_size() {
+        let model = SetupEvent::Ask(super::super::super::setup_bridge::cloud_model_question(
+            crate::config::CloudModel::Accurate,
+        ));
+        let instant_keys = SetupEvent::Keys {
+            step: 3,
+            fields: vec![KeyStart {
+                provider: Provider::Narilabs,
+                state: KeyState::Blank,
+                note: None,
+            }],
+            required: true,
+        };
+        for look in [UNICODE, NO_COLOR, ASCII] {
+            for size in SIZES {
+                let all = screen(vec![model.clone()], &look, size).join("\n");
+                assert!(all.contains("Accurate (recommended)"), "{size:?}\n{all}");
+                assert!(all.contains("Instant"), "{size:?}\n{all}");
+                let lines = screen(vec![instant_keys.clone()], &look, size);
+                let all = lines.join("\n");
+                assert!(
+                    all.contains("Nari Labs") && !all.contains("Groq"),
+                    "{size:?}\n{all}"
+                );
+                assert!(
+                    lines
+                        .iter()
+                        .all(|line| text::width(line) <= usize::from(size.0))
+                );
+            }
         }
     }
 
