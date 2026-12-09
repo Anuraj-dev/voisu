@@ -2,6 +2,7 @@
   // One release's notes: each item with its kind label. Shared by the What's
   // new page and the dialog after an update.
   import { KINDS } from './whats-new.js';
+  import { tryInstant, offerInstant } from './state.svelte.js';
 
   let { items } = $props();
 
@@ -12,7 +13,12 @@
   {#each items as item, i (i)}
     <li>
       <span class="kind {item.kind}">{name(item.kind)}</span>
-      <span class="text">{item.text}</span>
+      <span class="text">
+        {item.text}
+        {#if item.action === 'try-instant' && offerInstant()}
+          <button type="button" class="pill try" onclick={tryInstant}>Try Instant</button>
+        {/if}
+      </span>
     </li>
   {/each}
 </ul>
@@ -42,6 +48,10 @@
     line-height: 18px;
     color: var(--k);
     background: color-mix(in srgb, var(--k) 14%, transparent);
+  }
+  .try {
+    display: block;
+    margin-top: 7px;
   }
   .new {
     --k: var(--accent);

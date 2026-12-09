@@ -4,6 +4,7 @@
   // the backdrop) calls `onclose`, which records the version as seen.
   import { onMount } from 'svelte';
   import { byKind } from './whats-new.js';
+  import { tryInstant, offerInstant } from './state.svelte.js';
   import Logo from './Logo.svelte';
 
   let { releases, version, onclose, onseeall } = $props();
@@ -24,6 +25,12 @@
     dialog.close();
     onseeall();
   }
+
+  // Closing records the notes as seen, as Got it does.
+  function tryIt() {
+    dialog.close();
+    tryInstant();
+  }
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
@@ -43,7 +50,12 @@
           <h3 id="kind-{group.id}" class={group.id}>{group.name}</h3>
           <ul>
             {#each group.items as item, i (i)}
-              <li>{item.text}</li>
+              <li>
+                {item.text}
+                {#if item.action === 'try-instant' && offerInstant()}
+                  <button type="button" class="pill try" onclick={tryIt}>Try Instant</button>
+                {/if}
+              </li>
             {/each}
           </ul>
         </section>
@@ -140,6 +152,10 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
+  }
+  .try {
+    display: block;
+    margin-top: 7px;
   }
   li::marker {
     color: var(--text-2);

@@ -1,7 +1,9 @@
 <script>
+  import { tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
-  import { ui, isMac, chooseMicReady } from '../state.svelte.js';
+  import { ui, isMac, chooseMicReady, refresh } from '../state.svelte.js';
+  import { openKeyPage } from '../keys.js';
   import ToggleRow from '../ToggleRow.svelte';
   import ErrorLine from '../ErrorLine.svelte';
 
@@ -191,6 +193,101 @@
       modeBusy = false;
     }
   }
+
+  // Cloud model. Instant switches only after its Nari Labs key passes a
+  // live check; until then the committed model stays on and Instant shows
+  // as pending. The copy comes from the backend, shared with Linux.
+  const KEY_PAGE = 'app.narilabs.com/keys';
+  // The model a change in flight goes to; null when none is.
+  let cloudTarget = $state(null);
+  let instantOpen = $state(false);
+  let instantKey = $state('');
+  let showInstantKey = $state(false);
+  let instantError = $state('');
+  let instantInput = $state();
+  const cloudBody = $derived(app.cloudModels.find((m) => m.id === app.cloudModel)?.subtitle ?? '');
+  // The prompt's words before its link, which the field renders as a button.
+  const keyPromptLead = $derived(app.instantKeyPrompt.replace(KEY_PAGE, '').trimEnd());
+  const cloudPending = (id) =>
+    id !== app.cloudModel && (cloudTarget === id || (id === 'instant' && instantOpen));
+
+  // Resolves to null on success, else the backend's refusal { reason, message }.
+  async function setCloudModel(model, narilabsKey) {
+    cloudTarget = model;
+    try {
+      ui.app.cloudModel = await invoke('set_cloud_model', { model, narilabsKey });
+      instantOpen = false;
+      instantKey = '';
+      await refresh();
+      return null;
+    } catch (e) {
+      const message = e?.message ?? (typeof e === 'string' ? e : 'Could not change the Cloud model.');
+      return { reason: e?.reason ?? 'error', message };
+    } finally {
+      cloudTarget = null;
+    }
+  }
+
+  async function openInstant(message = '') {
+    instantOpen = true;
+    instantError = message;
+    await tick();
+    instantInput?.focus();
+    instantInput?.scrollIntoView({ block: 'nearest' });
+  }
+
+  // Not now refocuses the chip, as the focused button disappears.
+  async function closeInstant(refocus = false) {
+    instantOpen = false;
+    instantKey = '';
+    instantError = '';
+    if (refocus) {
+      await tick();
+      document.getElementById('cloud-chip-instant')?.focus();
+    }
+  }
+
+  async function chooseCloudModel(id) {
+    if (cloudTarget) return;
+    errors.cloud = '';
+    if (id === 'accurate') {
+      closeInstant();
+      if (app.cloudModel === 'accurate') return;
+      errors.cloud = (await setCloudModel('accurate', null))?.message ?? '';
+    } else if (app.cloudModel !== 'instant' && !instantOpen) {
+      if (!app.narilabsSaved) return openInstant();
+      // The saved key is checked live first; a failure asks for a new one.
+      const refusal = await setCloudModel('instant', null);
+      if (refusal) openInstant(refusal.message);
+    }
+  }
+
+  // Check and use stays enabled on an empty field, so a press says what is
+  // missing.
+  async function submitInstant(event) {
+    event.preventDefault();
+    if (cloudTarget) return;
+    const key = instantKey.trim();
+    instantError = '';
+    if (!key && !app.narilabsSaved) {
+      instantError = 'Paste your Nari Labs key first.';
+    } else {
+      instantError = (await setCloudModel('instant', key || null))?.message ?? '';
+    }
+    // Focus on the field reads its error out through aria-describedby.
+    if (instantError) {
+      await tick();
+      instantInput?.focus();
+    }
+  }
+
+  // What's new's "Try Instant" lands here with the key field open, also when
+  // this page is already showing.
+  $effect(() => {
+    if (!ui.instantPrompt) return;
+    ui.instantPrompt = false;
+    if (app.cloudModel !== 'instant') openInstant();
+  });
 
   let positionBusy = $state(false);
   const moving = $derived(app.overlayMoving);
@@ -415,9 +512,9 @@
   <ErrorLine message={errors.position} />
 </div>
 
-{#if local}
-  <h2 class="group-label" id="transcription-title">Transcription</h2>
-  <div class="group" role="group" aria-labelledby="transcription-title">
+<h2 class="group-label" id="transcription-title">Transcription</h2>
+<div class="group" role="group" aria-labelledby="transcription-title">
+  {#if local}
     <div class="block">
       <div class="row">
         <span class="row-text">
@@ -427,8 +524,10 @@
               Using Cloud until the model finishes. Local turns on when it has downloaded.
             {:else if app.mode === 'local'}
               Local: on this PC. Nothing you say leaves it.
+            {:else if app.cloudModel === 'instant'}
+              Cloud: Nari Labs, with your key.
             {:else}
-              Cloud: Deepgram and Groq. Fastest, needs your keys.
+              Cloud: Groq and Deepgram, with your keys.
             {/if}
           </span>
         </span>
@@ -457,6 +556,97 @@
         </div>
       </div>
     </div>
+  {/if}
+  <div class="block" role="group" aria-labelledby="cloud-model-title">
+    <div class="row">
+      <span class="row-text">
+        <span id="cloud-model-title">Cloud model</span>
+        <!-- Always present, so the check's progress and the new model's
+             subtitle are announced. -->
+        <span class="hint" role="status">
+          {#if cloudTarget}
+            {cloudTarget === 'instant' ? 'Checking your Nari Labs key…' : 'Switching to Accurate…'}
+          {:else}
+            {cloudBody}
+            {#if app.mode === 'local'}Used when Transcribe with is Cloud.{/if}
+          {/if}
+        </span>
+      </span>
+      <div class="presets cloud-chips">
+        {#each app.cloudModels as model (model.id)}
+          <button
+            type="button"
+            class="chip"
+            id="cloud-chip-{model.id}"
+            class:on={app.cloudModel === model.id}
+            class:pending={cloudPending(model.id)}
+            aria-pressed={app.cloudModel === model.id}
+            aria-expanded={model.id === 'instant' && app.cloudModel !== 'instant' ? instantOpen : undefined}
+            aria-controls={model.id === 'instant' && instantOpen ? 'instant-key-form' : undefined}
+            disabled={!!cloudTarget}
+            onclick={() => chooseCloudModel(model.id)}
+          >
+            {model.label}
+          </button>
+        {/each}
+      </div>
+    </div>
+    {#if instantOpen}
+      <form class="instant-key" id="instant-key-form" onsubmit={submitInstant} autocomplete="off">
+        <span class="row-text">
+          <label for="instant-key">Nari Labs key</label>
+          <span class="hint" id="instant-key-prompt">
+            {#if app.narilabsSaved}
+              Paste a new Nari Labs key, or check the one you saved. Get one at
+            {:else}
+              {keyPromptLead}
+            {/if}
+            <button type="button" class="link inline" onclick={() => openKeyPage('narilabs').catch((e) => (errors.cloud = typeof e === 'string' ? e : 'Could not open the browser.'))}>
+              {KEY_PAGE}
+            </button>
+          </span>
+        </span>
+        <div class="input-wrap" class:invalid={instantError}>
+          <!-- The error joins the description only while it shows, so it is
+               never read out before a check failed. -->
+          <input
+            id="instant-key"
+            type={showInstantKey ? 'text' : 'password'}
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            placeholder={app.narilabsSaved ? 'Leave empty to use your saved key' : 'Paste your Nari Labs key'}
+            aria-describedby={instantError ? 'instant-key-prompt instant-key-error' : 'instant-key-prompt'}
+            aria-invalid={instantError ? 'true' : undefined}
+            bind:value={instantKey}
+            bind:this={instantInput}
+            oninput={() => (instantError = '')}
+            disabled={!!cloudTarget}
+          />
+          <button
+            type="button"
+            class="reveal"
+            aria-pressed={showInstantKey}
+            aria-label="{showInstantKey ? 'Hide' : 'Show'} Nari Labs key"
+            onclick={() => (showInstantKey = !showInstantKey)}
+          >
+            {showInstantKey ? 'Hide' : 'Show'}
+          </button>
+        </div>
+        {#if instantError}
+          <p class="error" id="instant-key-error"><span aria-hidden="true">✕</span> {instantError}</p>
+        {/if}
+        <div class="actions">
+          <button type="submit" class="primary small" class:busy={!!cloudTarget} disabled={!!cloudTarget}>
+            {cloudTarget ? 'Checking…' : 'Check and use'}
+          </button>
+          <button type="button" class="pill" disabled={!!cloudTarget} onclick={() => closeInstant(true)}>Not now</button>
+        </div>
+      </form>
+    {/if}
+    <ErrorLine message={errors.cloud} />
+  </div>
+  {#if local}
     {#if !local.available}
       <p class="hint">Local mode isn't available in this build of Voisu.</p>
     {:else}
@@ -571,8 +761,8 @@
         Switch to Cloud
       </button>
     {/if}
-  </div>
-{/if}
+  {/if}
+</div>
 
 <style>
   .presets {
@@ -661,6 +851,22 @@
   }
   .link {
     align-self: flex-start;
+  }
+  .link.inline {
+    display: inline;
+    font-size: inherit;
+  }
+  /* Two chips: they stay side by side and the subtitle wraps instead. */
+  .cloud-chips {
+    flex: none;
+  }
+  .instant-key {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .instant-key .input-wrap.invalid:not(:focus-within) {
+    border-color: color-mix(in srgb, var(--failure) 60%, transparent);
   }
   .actions {
     display: flex;

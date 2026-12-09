@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
+pub use voisu_core::CloudModel;
 use voisu_core::Tone;
 use voisu_core::local_tier::LocalModel;
 
@@ -115,6 +116,11 @@ pub struct Settings {
         skip_serializing_if = "is_auto"
     )]
     pub local_model: LocalModel,
+    /// Which cloud model Cloud mode uses: Accurate (Groq and Deepgram,
+    /// reconciled) or Instant (Nari Labs alone). Read as each Recording
+    /// starts. Anything unknown reads as Accurate, which is not written.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "is_accurate")]
+    pub cloud_model: CloudModel,
 }
 
 fn is_auto(model: &LocalModel) -> bool {
@@ -158,6 +164,10 @@ impl Mode {
     pub fn effective(self) -> Self {
         if cfg!(windows) { self } else { Self::Cloud }
     }
+}
+
+fn is_accurate(model: &CloudModel) -> bool {
+    *model == CloudModel::Accurate
 }
 
 /// A field with a value this version does not understand (a size a later
@@ -228,11 +238,17 @@ impl Default for Settings {
             keep_mic_ready: KeepMicReady::WhileRunning,
             mode: Mode::Cloud,
             local_model: LocalModel::Auto,
+            cloud_model: CloudModel::Accurate,
         }
     }
 }
 
 impl Settings {
+    /// Recordings run Instant: Cloud is in effect and Instant is chosen.
+    pub fn runs_instant(&self) -> bool {
+        self.mode.effective() == Mode::Cloud && self.cloud_model == CloudModel::Instant
+    }
+
     /// Loads settings; a missing or unreadable file yields defaults, because
     /// nothing in it is worth refusing to start over.
     pub fn load(path: &Path) -> Self {
@@ -688,6 +704,32 @@ mod tests {
             Mode::Cloud
         };
         assert_eq!(Mode::Local.effective(), expected);
+    }
+
+    #[test]
+    fn cloud_model_is_accurate_unless_instant_was_chosen_and_accurate_is_never_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        Settings::default().save(&path).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("cloud_model"));
+        for value in ["", r#", "cloud_model": "turbo""#, r#", "cloud_model": 1"#] {
+            let json = format!(r#"{{"auto_paste": false{value}}}"#);
+            fs::write(&path, &json).unwrap();
+            let settings = Settings::load(&path);
+            assert_eq!(settings.cloud_model, CloudModel::Accurate, "{json}");
+            assert!(!settings.auto_paste, "{json} wiped another setting");
+        }
+        let instant = Settings {
+            cloud_model: CloudModel::Instant,
+            ..Settings::default()
+        };
+        instant.save(&path).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""cloud_model": "instant""#)
+        );
+        assert_eq!(Settings::load(&path), instant);
     }
 
     #[test]

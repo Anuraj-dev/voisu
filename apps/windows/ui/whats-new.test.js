@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import notes from './whats-new.json' with { type: 'json' };
-import { compareVersions, history, unseen, byKind, itemsFor, KINDS } from './whats-new.js';
+import { compareVersions, history, unseen, byKind, itemsFor, KINDS, ACTIONS } from './whats-new.js';
 
 const NOTES = [
   { version: '0.10.0', date: '2026-12-01', items: [{ kind: 'new', text: 'Ten' }] },
@@ -77,6 +77,7 @@ test('the bundled notes are well formed and newest first', () => {
       assert.ok(kinds.includes(item.kind), `${release.version}: ${item.kind}`);
       assert.ok(item.text.trim(), release.version);
       if (item.platforms) assert.ok(item.platforms.every((p) => p === 'windows' || p === 'mac'));
+      if ('action' in item) assert.ok(ACTIONS.includes(item.action), `${release.version}: ${item.action}`);
     }
     if (i) assert.equal(compareVersions(notes[i - 1].version, release.version), 1, release.version);
   });
