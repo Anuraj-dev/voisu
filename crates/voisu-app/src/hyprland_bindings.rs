@@ -493,14 +493,26 @@ fn parse_config_errors(payload: &[u8]) -> Result<Vec<String>, String> {
 
 /// Errors in `after` that were not already in `before`. Digits are ignored
 /// when matching, because moving the managed block shifts the line numbers
-/// of errors that were already there. Each earlier error excuses one later
+/// of errors that were already there, and Lua addresses (`table: 0x..`)
+/// change on every reload. Each earlier error excuses one later
 /// error, so a second copy of an existing error still counts as new.
 fn new_config_errors(before: &[String], after: &[String]) -> Vec<String> {
     let shape = |error: &str| {
-        error
-            .chars()
-            .filter(|character| !character.is_ascii_digit())
-            .collect::<String>()
+        let mut shaped = String::with_capacity(error.len());
+        let mut rest = error;
+        while let Some(start) = rest.find("0x") {
+            let hex = rest[start + 2..]
+                .find(|character: char| !character.is_ascii_hexdigit())
+                .unwrap_or(rest.len() - start - 2);
+            shaped.push_str(&rest[..start]);
+            if hex == 0 {
+                shaped.push_str("0x");
+            }
+            rest = &rest[start + 2 + hex..];
+        }
+        shaped.push_str(rest);
+        shaped.retain(|character| !character.is_ascii_digit());
+        shaped
     };
     let mut unmatched = before.iter().map(|error| shape(error)).collect::<Vec<_>>();
     after
@@ -554,7 +566,7 @@ fn live_key_claims(key: &str, live_key: &str) -> bool {
 /// Bindings on other keys, inside a non-default submap, or with modifiers never
 /// block.
 pub fn hyprland_binding_is_installed(payload: &Value, key: &str, command: &str) -> bool {
-    live_trigger_status(payload, key, command)
+    live_trigger_status(payload, key, command, true)
         .is_some_and(|status| status.voisu == 1 && status.others.is_empty())
 }
 
@@ -574,7 +586,16 @@ struct LiveTriggerStatus {
 /// `.conf`), `__lua` or `function: 0x..` with a registry id, and on 0.57
 /// `HL.Dispatcher(exec_cmd)` with an id. A Voisu row is one described
 /// `Voisu dictation`, or an `exec` row running `command`.
-fn live_trigger_status(payload: &Value, key: &str, command: &str) -> Option<LiveTriggerStatus> {
+///
+/// `count_keyless` counts keyless legacy Voisu rows (see below) as on `key`.
+/// Only post-reload verification may do that, where the key was just written;
+/// planning must not, or one such row would occupy every candidate key.
+fn live_trigger_status(
+    payload: &Value,
+    key: &str,
+    command: &str,
+    count_keyless: bool,
+) -> Option<LiveTriggerStatus> {
     let rows = payload.as_array()?;
     let mut status = LiveTriggerStatus::default();
     for row in rows {
@@ -589,8 +610,11 @@ fn live_trigger_status(payload: &Value, key: &str, command: &str) -> Option<Live
             // Hyprland before 0.57 reported Lua binds with no key at all. The
             // exact Voisu description with a Lua registry id is then the only
             // identity available; the source parse proved the key.
+            // The registry id in `arg` is not a keycode, so the row cannot
+            // be placed on a key.
             None => {
-                if voisu
+                if count_keyless
+                    && voisu
                     && live_dispatcher(row) == Some("__lua")
                     && binding_argument(row).is_some_and(|arg| arg.trim().parse::<u64>().is_ok())
                 {
@@ -667,7 +691,8 @@ struct LiveOccupancy {
 impl LiveOccupancy {
     fn from_payload(payload: &Value) -> Self {
         let status = |candidate: TriggerKey| {
-            live_trigger_status(payload, candidate.code, VOISU_TOGGLE_COMMAND).unwrap_or_default()
+            live_trigger_status(payload, candidate.code, VOISU_TOGGLE_COMMAND, false)
+                .unwrap_or_default()
         };
         Self {
             caps_lock: status(CAPS_LOCK),
@@ -2007,10 +2032,9 @@ pub fn install_trigger_binding(
         Ok(false) => {
             // Read the table before rolling back so the message says what
             // Hyprland actually loaded.
-            let status = hyprland
-                .live_bindings()
-                .ok()
-                .and_then(|payload| live_trigger_status(&payload, key.code, VOISU_TOGGLE_COMMAND));
+            let status = hyprland.live_bindings().ok().and_then(|payload| {
+                live_trigger_status(&payload, key.code, VOISU_TOGGLE_COMMAND, true)
+            });
             let restore_error =
                 restore_original_and_reload(files, path, original.as_deref(), hyprland);
             Err(TriggerBindingError::VerificationFailed {
@@ -4267,7 +4291,8 @@ o.bind("code:108", "Lock screen", "loginctl lock-session")
     fn hyprland_057_same_keycode_conflicts_and_duplicates_fail_verification() {
         // The other bind reports `key: ""` too; only its keycode collides.
         let shadowed = rows(&[hl057_voisu_row(66), hl057_other_row(66, "Terminal")]);
-        let status = live_trigger_status(&shadowed, CAPS_LOCK.code, VOISU_TOGGLE_COMMAND).unwrap();
+        let status =
+            live_trigger_status(&shadowed, CAPS_LOCK.code, VOISU_TOGGLE_COMMAND, true).unwrap();
         assert_eq!(status.voisu, 1);
         assert_eq!(status.others.len(), 1);
         assert!(!hyprland_binding_is_installed(
@@ -4297,7 +4322,7 @@ o.bind("code:108", "Lock screen", "loginctl lock-session")
 
     #[test]
     fn verification_failure_messages_name_what_hyprland_loaded() {
-        let none = live_trigger_status(&rows(&[]), CAPS_LOCK.code, VOISU_TOGGLE_COMMAND);
+        let none = live_trigger_status(&rows(&[]), CAPS_LOCK.code, VOISU_TOGGLE_COMMAND, true);
         let zero = verification_failure_detail(CAPS_LOCK, none.as_ref());
         assert!(zero.contains("loaded no"), "{zero}");
         assert!(!zero.contains("duplicate"), "{zero}");
@@ -4306,6 +4331,7 @@ o.bind("code:108", "Lock screen", "loginctl lock-session")
             &rows(&[hl057_voisu_row(66), hl057_voisu_row(66)]),
             CAPS_LOCK.code,
             VOISU_TOGGLE_COMMAND,
+            true,
         );
         let two = verification_failure_detail(CAPS_LOCK, doubled.as_ref());
         assert!(two.contains("loaded 2"), "{two}");
@@ -4315,6 +4341,7 @@ o.bind("code:108", "Lock screen", "loginctl lock-session")
             &rows(&[hl057_voisu_row(66), hl057_other_row(66, "Terminal")]),
             CAPS_LOCK.code,
             VOISU_TOGGLE_COMMAND,
+            true,
         );
         let other = verification_failure_detail(CAPS_LOCK, shadowed.as_ref());
         assert!(other.contains("Terminal"), "{other}");
@@ -4469,6 +4496,100 @@ hl.bind("code:66", hl.dsp.exec_cmd("kitty"), { description = "Caps terminal" })
         assert!(message.contains("loaded no"), "{message}");
         assert!(!message.contains("duplicate"), "{message}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "-- user bindings\n");
+    }
+
+    fn legacy_keyless_voisu_row() -> Value {
+        serde_json::json!({
+            "key": "",
+            "keycode": 0,
+            "modmask": 0,
+            "submap": "",
+            "description": VOISU_TRIGGER_DESCRIPTION,
+            "dispatcher": "__lua",
+            "arg": "66"
+        })
+    }
+
+    #[test]
+    fn keyless_legacy_voisu_row_does_not_occupy_other_keys_when_planning() {
+        let mut callback = legacy_keyless_voisu_row();
+        callback["dispatcher"] = Value::String("function: 0x55820725f840".to_owned());
+        for key in [CAPS_LOCK, RIGHT_ALT] {
+            let blocks = [
+                format!(
+                    "{BEGIN_MARKER}\n{}\n{END_MARKER}\n",
+                    managed_bind_line(key.code)
+                ),
+                format!(
+                    "{BEGIN_MARKER}\no.bind(\"{}\", \"Voisu dictation\", \"voisu toggle\")\n{END_MARKER}\n",
+                    key.code
+                ),
+            ];
+            for source in &blocks {
+                let bindings = parse_trigger_lua_bindings(source).unwrap();
+                for row in [legacy_keyless_voisu_row(), callback.clone()] {
+                    let live = rows(&[row]);
+                    for prefer_caps_lock in [true, false] {
+                        assert_eq!(
+                            plan_trigger_binding_from_bindings(
+                                &bindings,
+                                Some(&live),
+                                prefer_caps_lock
+                            ),
+                            TriggerBindingPlan::AlreadyInstalled { key },
+                            "{source}"
+                        );
+                    }
+                }
+            }
+        }
+        // Verification of the key just written still accepts the row.
+        assert!(hyprland_binding_is_installed(
+            &rows(&[legacy_keyless_voisu_row()]),
+            RIGHT_ALT.code,
+            VOISU_TOGGLE_COMMAND
+        ));
+    }
+
+    #[test]
+    fn rerun_with_keyless_legacy_row_migrates_old_managed_block() {
+        let (_directory, path) = config_dir();
+        fs::write(
+            &path,
+            format!(
+                "{BEGIN_MARKER}\no.bind(\"code:66\", \"Voisu dictation\", \"voisu toggle\")\n{END_MARKER}\n"
+            ),
+        )
+        .unwrap();
+        let live = rows(&[legacy_keyless_voisu_row()]);
+        let mut hyprland = ScriptedHyprland::new(live.clone(), live);
+
+        let report =
+            install_trigger_binding(&path, &LocalBindingFileSystem, &mut hyprland, true).unwrap();
+
+        assert_eq!(report.key, CAPS_LOCK);
+        assert!(!fs::read_to_string(&path).unwrap().contains("o.bind"));
+    }
+
+    #[test]
+    fn config_error_lua_addresses_are_not_new_errors() {
+        let before = vec![
+            "hyprland.lua:12: bad argument (table: 0xa1f3c0de expected)".to_owned(),
+            "rules.lua:3: function: 0x55820725f840 failed".to_owned(),
+        ];
+        let after = vec![
+            "hyprland.lua:9: bad argument (table: 0x7ffe12ab expected)".to_owned(),
+            "rules.lua:3: function: 0x5600aaccbbee failed".to_owned(),
+        ];
+        assert!(new_config_errors(&before, &after).is_empty());
+        assert_eq!(
+            new_config_errors(
+                &before,
+                &["hyprland.lua:20: attempt to index a nil value (global 'o')".to_owned()]
+            )
+            .len(),
+            1
+        );
     }
 
     #[test]
