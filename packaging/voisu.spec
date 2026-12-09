@@ -1,5 +1,5 @@
 Name:           voisu
-Version:        1.6.0
+Version:        1.7.0
 %{!?voisu_commit:%global voisu_commit unknown}
 # Release is computed by the build scripts and baked in as %%global voisu_release
 # (see packaging/rpm-lib.sh for the unified policy). ONE spec, all channels:
@@ -206,6 +206,10 @@ install -D -m 0644 packaging/icons/voisu.svg %{buildroot}%{_datadir}/icons/hicol
 %{_userunitdir}/voisu-overlay.service
 
 %changelog
+* Wed Dec 09 2026 Voisu maintainers <voisu@example.invalid> - 1.7.0-1
+- feat(tui): offer the Instant cloud model in setup and the TUI (#372)
+- feat(desktop): add the Instant cloud model (Nari Labs) to the Windows app (#373)
+
 * Wed Dec 09 2026 Voisu maintainers <voisu@example.invalid> - 1.6.0-1
 - feat(asr): add the Instant cloud model, powered by Nari Labs (#371)
 - chore(deps): update serde, serde_json and pin-project-lite past new advisories (#374)
