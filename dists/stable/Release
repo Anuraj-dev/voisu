@@ -1,22 +1,22 @@
 Architectures: amd64
 Codename: stable
 Components: main
-Date: Mon, 07 Dec 2026 15:34:37 +0000
+Date: Wed, 09 Dec 2026 11:56:01 +0000
 Acquire-By-Hash: yes
-Valid-Until: Wed, 06 Jan 2027 15:34:37 +0000
+Valid-Until: Fri, 08 Jan 2027 11:56:01 +0000
 Description: Voisu apt repository
 Label: Voisu
 Origin: Voisu
 Suite: stable
 MD5Sum:
- 3a42607af36f601e8842b9e51a971dcd             3849 main/binary-amd64/Packages
- 4775b8e0466a428f6e7b81ff5103f88d             1234 main/binary-amd64/Packages.gz
+ d1fd613d2e6b69aa843723bd227d9e48             3849 main/binary-amd64/Packages
+ 2384781b8602c8bf3366a041237b28cf             1241 main/binary-amd64/Packages.gz
 SHA1:
- 544ab737b366829cb84ea915bc1b92d24161247f             3849 main/binary-amd64/Packages
- 723b83f70e9b8c5fe4045dcb4964af708a854757             1234 main/binary-amd64/Packages.gz
+ bd59a135156e4dbc74a17319eff006b33bc8b765             3849 main/binary-amd64/Packages
+ 5c8a0a60a59630d5e06bbf27e5d12aa359406b38             1241 main/binary-amd64/Packages.gz
 SHA256:
- e6d6846d6de9206ee6df9b37ff8cf80b1c663dcafcd9488cc11f53d847d9173c             3849 main/binary-amd64/Packages
- 99e45aa513c25227a219c90e52b36ff44d6c62e6c0510259d7a88771e908c678             1234 main/binary-amd64/Packages.gz
+ 8824383d0c48c34ed4b0a2c1ebc6c1562393be2b15ff9ceb9d1ff08e574f1f21             3849 main/binary-amd64/Packages
+ 1fff750c0b81f54c0733d570b81e25669a19d167f0fb90667e76056287baed90             1241 main/binary-amd64/Packages.gz
 SHA512:
- 32cbcd48f43657105384a12fa4e81660e9899bff438bb7336d3c871b59db69ebec79606dcd57c1bf456d64d8d45b0ffd10c06bcf1abc415231e8cbfc8dea12b8             3849 main/binary-amd64/Packages
- d4439416f33b2ea7e408827843799775b375976ed20f374a6ff3fb8a1c2495d058799431e0222da3e92066b291f4cd061399cb196fe3e4100bd1bc3cf567b18e             1234 main/binary-amd64/Packages.gz
+ 8a8d2c4d8e239acb66ce607a0ef15e442f007ce06fe8d280102a19886d5209ae8a3b8a2a3bf1653b112e7a38e145d0705fa357b6a64ffbe6b282a7d6c55225b8             3849 main/binary-amd64/Packages
+ 7cbbc060ccfb3c62c2186213e2f35ee8cf94a4ce5abdf39355ddc3350f5c30aef8f3ca530e1635e8a289273b7aad30e9c2aa5086443c5458538d52ed3c7e78fb             1241 main/binary-amd64/Packages.gz
