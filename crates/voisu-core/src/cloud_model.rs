@@ -79,7 +79,7 @@ pub const INSTANT_KEY_PROMPT: &str =
 pub enum NarilabsFailure {
     /// The key was refused (HTTP 401/403, `INVALID_API_KEY`).
     Rejected,
-    /// The account is out of credits or quota (HTTP 402, a bare 429,
+    /// The account is out of credits or quota (HTTP 402,
     /// `INSUFFICIENT_CREDITS`).
     NoCredits,
     /// Nari Labs could not be reached, timed out, throttled the session, or

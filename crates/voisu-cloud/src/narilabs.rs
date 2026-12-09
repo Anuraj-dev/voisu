@@ -225,10 +225,10 @@ fn categorized(error: BoundaryError) -> BoundaryError {
 fn narilabs_http_failure(status: u16) -> NarilabsFailure {
     match status {
         401 | 403 => NarilabsFailure::Rejected,
-        // 402 is the documented out-of-credits answer; whether spent credits
-        // can also come back as 429 is unverified, and a 429 at dial time is
-        // not a transient blip a redial would fix either way.
-        402 | 429 => NarilabsFailure::NoCredits,
+        // Only 402 is the documented out-of-credits answer. A 429 is a
+        // throttle: Unreachable, though a redial would not clear it (see the
+        // dial).
+        402 => NarilabsFailure::NoCredits,
         _ => NarilabsFailure::Unreachable,
     }
 }
@@ -655,10 +655,13 @@ async fn narilabs_ws_connect_cancellable(
                 let (socket, _response) = result.map_err(|error| match error {
                     tokio_tungstenite::tungstenite::Error::Http(response) => {
                         let status = response.status().as_u16();
-                        narilabs_failure(
+                        let error = narilabs_failure(
                             narilabs_http_failure(status),
                             format!("Nari Labs refused the websocket upgrade: HTTP {status}"),
-                        )
+                        );
+                        // A throttled dial is not retried: it would only be
+                        // throttled again.
+                        if status == 429 { error.permanent() } else { error }
                     }
                     _ => BoundaryError::new(BoundaryKind::Provider, "Nari Labs websocket connect failed"),
                 })?;
@@ -1435,12 +1438,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_key_or_spent_credits_at_upgrade_fail_once_without_a_redial() {
+    async fn a_refused_key_spent_credits_or_a_throttle_at_upgrade_fail_once_without_a_redial() {
         for (status, failure) in [
             (401, NarilabsFailure::Rejected),
             (403, NarilabsFailure::Rejected),
             (402, NarilabsFailure::NoCredits),
-            (429, NarilabsFailure::NoCredits),
+            (429, NarilabsFailure::Unreachable),
         ] {
             let error = recording_refused_at_upgrade(status).await;
             assert!(error.is_permanent(), "HTTP {status}");
@@ -1573,6 +1576,13 @@ mod tests {
                 "the probe sent more than configure: {later:?}"
             );
         }
+    }
+
+    #[test]
+    fn only_402_means_no_credits_and_a_429_is_a_throttle() {
+        assert_eq!(narilabs_http_failure(402), NarilabsFailure::NoCredits);
+        assert_eq!(narilabs_http_failure(429), NarilabsFailure::Unreachable);
+        assert_eq!(narilabs_http_failure(401), NarilabsFailure::Rejected);
     }
 
     #[test]
