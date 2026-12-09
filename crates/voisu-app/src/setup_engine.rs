@@ -3,7 +3,7 @@
 //! The core prints and reads through [`WizardIo`]. It does not persist ASR mode.
 
 use crate::local_model::TierEntry as _;
-use voisu_core::{AsrMode, KeyDiagnosis, KeyLocation, Provider};
+use voisu_core::{AsrMode, CloudModel, KeyDiagnosis, KeyLocation, Provider};
 
 use crate::local_model::{
     ConsentedCatalogEntry, HostHardware, LocalSuggestion, LocalTier, consented_entry,
@@ -265,6 +265,63 @@ pub(crate) fn ask_yes_no(io: &mut dyn WizardIo, question: &str, default_yes: boo
         }
     }
     None
+}
+
+/// The mark Setup puts on the Cloud model it suggests, in the text wizard and
+/// the terminal interface alike.
+pub const CLOUD_MODEL_RECOMMENDED: &str = "(recommended)";
+
+/// Asks which Cloud model to use, before any key is asked for. Enter keeps
+/// `current`, so Accurate on a first run. A run without a terminal never
+/// reads input and keeps `current`. The core does not persist the choice.
+#[must_use]
+pub fn run_cloud_model_screen(
+    io: &mut dyn WizardIo,
+    current: CloudModel,
+    interactive: bool,
+) -> CloudModel {
+    if !interactive {
+        io.writeln(&format!(
+            "Non-interactive: keeping the {} Cloud model; use `voisu cloud-model accurate|instant` to change.",
+            current.label()
+        ));
+        return current;
+    }
+    io.writeln("Cloud model:");
+    for (index, model) in CloudModel::ALL.into_iter().enumerate() {
+        let mark = if model == CloudModel::Accurate {
+            format!(" {CLOUD_MODEL_RECOMMENDED}")
+        } else {
+            String::new()
+        };
+        io.writeln(&format!(
+            "  {}) {}: {}{mark}",
+            index + 1,
+            model.label(),
+            model.subtitle()
+        ));
+    }
+    let kept = CloudModel::ALL
+        .iter()
+        .position(|model| *model == current)
+        .map_or(1, |index| index + 1);
+    let prompt = format!("Choose [{kept}]: ");
+    for _ in 0..MAX_ENGINE_ATTEMPTS {
+        match io.prompt_line(&prompt) {
+            None => return current,
+            Some(answer) => match answer.trim() {
+                "" => return current,
+                "1" => return CloudModel::Accurate,
+                "2" => return CloudModel::Instant,
+                _ => io.writeln("Please answer 1 or 2."),
+            },
+        }
+    }
+    io.writeln(&format!(
+        "Keeping the {} Cloud model; no valid choice after 3 attempts.",
+        current.label()
+    ));
+    current
 }
 
 #[cfg(test)]
@@ -955,5 +1012,58 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("Switch to Local anyway?"), "{text}");
+    }
+
+    fn cloud_model_with(
+        current: CloudModel,
+        interactive: bool,
+        answers: Vec<Option<&str>>,
+    ) -> (CloudModel, FakeIo) {
+        let mut io = FakeIo::new(answers);
+        let chosen = run_cloud_model_screen(&mut io, current, interactive);
+        (chosen, io)
+    }
+
+    #[test]
+    fn the_cloud_model_prompt_shows_both_subtitles_and_recommends_accurate() {
+        let (chosen, io) = cloud_model_with(CloudModel::Accurate, true, vec![Some("")]);
+        assert_eq!(chosen, CloudModel::Accurate);
+        assert_eq!(
+            io.output,
+            [
+                "Cloud model:",
+                "  1) Accurate: Groq + Deepgram, with Intent Reconstruction. Best accuracy. Two free keys. (recommended)",
+                "  2) Instant: Nari Labs. Text in about 0.4 s. Misses more names and jargon. One key.",
+                "PROMPT Choose [1]: ",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_cloud_model_answer_picks_a_model_and_anything_else_keeps_the_current_one() {
+        let pick = |current, answers| cloud_model_with(current, true, answers).0;
+        assert_eq!(
+            pick(CloudModel::Accurate, vec![Some("2")]),
+            CloudModel::Instant
+        );
+        assert_eq!(
+            pick(CloudModel::Instant, vec![Some("1")]),
+            CloudModel::Accurate
+        );
+        // Enter and end of input keep it; a rerun on Instant shows [2].
+        let (chosen, io) = cloud_model_with(CloudModel::Instant, true, vec![Some("")]);
+        assert_eq!(chosen, CloudModel::Instant);
+        assert!(io.transcript().contains("PROMPT Choose [2]: "));
+        assert_eq!(pick(CloudModel::Accurate, vec![None]), CloudModel::Accurate);
+        // Bad answers ask again, three times, then keep it.
+        let (chosen, io) = cloud_model_with(
+            CloudModel::Accurate,
+            true,
+            vec![Some("x"), Some("3"), Some("fast")],
+        );
+        assert_eq!((chosen, io.prompts), (CloudModel::Accurate, 3));
+        // Without a terminal nothing is read.
+        let (chosen, io) = cloud_model_with(CloudModel::Instant, false, vec![Some("1")]);
+        assert_eq!((chosen, io.prompts), (CloudModel::Instant, 0));
     }
 }
