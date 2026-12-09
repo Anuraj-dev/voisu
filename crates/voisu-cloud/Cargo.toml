@@ -1,6 +1,6 @@
 [package]
 name = "voisu-cloud"
-version = "1.5.5"
+version = "1.6.0"
 description = "Portable cloud transcription pipeline for Voisu"
 edition.workspace = true
 license.workspace = true
