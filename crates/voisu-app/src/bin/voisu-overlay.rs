@@ -282,6 +282,7 @@ fn build_feedback(application: &gtk::Application, selection: FeedbackSelection) 
 
     if selection.backend == FeedbackBackend::LayerShell {
         window.init_layer_shell();
+        window.set_namespace(Some("voisu-overlay"));
         window.set_layer(Layer::Overlay);
         // Anchored to the top-left corner only and pushed into place with
         // margins (see `PillPlacement`), so the pill can sit anywhere.
@@ -434,7 +435,8 @@ fn build_feedback(application: &gtk::Application, selection: FeedbackSelection) 
 
     let css = gtk::CssProvider::new();
     css.load_from_data(
-        "window.background { background: transparent; }
+        "window, window.background, window.csd, window.background.csd, window decoration, window.background decoration { background: transparent; background-color: transparent; background-image: none; box-shadow: none; border: none; outline: none; }
+         window * { background-color: transparent; background-image: none; box-shadow: none; }
          .capsule { background: rgba(23, 25, 29, 0.96); border-radius: 20px; border: 1px solid rgba(244, 245, 247, 0.28); padding: 5px 7px; }
          .capsule.failure, .capsule.loading, .capsule.unavailable, .capsule.copied, .capsule.limitsoon { padding: 4px 14px; }
          .capsule .state-label, .capsule .meter { color: #F4F5F7; font-size: 10pt; font-weight: 600; }
@@ -461,7 +463,12 @@ fn build_feedback(application: &gtk::Application, selection: FeedbackSelection) 
     gtk::style_context_add_provider_for_display(
         &gtk::prelude::RootExt::display(&window),
         &css,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        // Above USER (800): a theme-generated ~/.config/gtk-4.0/gtk.css (e.g.
+        // `window { background: @window_bg_color; }`) loads at USER priority
+        // and would otherwise repaint the overlay surface as a solid box
+        // behind the pill. Every window of this process (pill and move
+        // window) shares this display, so one provider covers them all.
+        gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
     );
 
     // Hidden at Idle: no startup present() and no styled empty-capsule flash
