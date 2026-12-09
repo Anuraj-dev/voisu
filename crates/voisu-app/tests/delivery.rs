@@ -891,6 +891,32 @@ async fn hyprland_standard_paste_without_a_focused_window_keeps_the_clipboard() 
 }
 
 #[tokio::test]
+async fn hyprland_omarchy_universal_ignores_the_window_class_of_an_untagged_terminal() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let action = omarchy_paste_action();
+    let mut delivery = hyprland_delivery(
+        Arc::clone(&events),
+        action.clone(),
+        Box::new(ScriptedWindow(Ok(
+            br#"{"address":"0x123","class":"konsole","initialClass":"konsole","tags":[]}"#.to_vec(),
+        ))),
+        Some(action),
+        None,
+    );
+
+    delivery.deliver(Transcript("t".to_owned())).await.unwrap();
+
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        [
+            "clipboard:t",
+            "send_key_state:CTRL:V:down",
+            "send_key_state:CTRL:V:up",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn hyprland_omarchy_universal_emits_ctrl_v_for_a_non_terminal_window() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let action = omarchy_paste_action();

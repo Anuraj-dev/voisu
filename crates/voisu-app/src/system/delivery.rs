@@ -426,6 +426,7 @@ const TERMINAL_WINDOW_CLASSES: &[&str] = &[
     "dev.warp.warp",
     "foot",
     "footclient",
+    "org.codeberg.dnkl.foot",
     "ghostty",
     "kgx",
     "kitty",
@@ -459,7 +460,14 @@ fn is_terminal_window_class(class: &str) -> bool {
     TERMINAL_WINDOW_CLASSES.contains(&class.as_str())
 }
 
-fn classify_hyprland_active_window(payload: &[u8]) -> Result<bool, BoundaryError> {
+/// Whether the focused window is a terminal. The Omarchy `terminal` tag always
+/// counts. `match_classes` also accepts a known terminal `class` or
+/// `initialClass`; only the standard-chords fallback sets it, so Omarchy's
+/// Universal paste keeps exactly the tag-only choice Omarchy itself makes.
+fn classify_hyprland_active_window(
+    payload: &[u8],
+    match_classes: bool,
+) -> Result<bool, BoundaryError> {
     let window: serde_json::Value = serde_json::from_slice(payload).map_err(|_| {
         BoundaryError::new(
             BoundaryKind::Delivery,
@@ -484,12 +492,13 @@ fn classify_hyprland_active_window(payload: &[u8]) -> Result<bool, BoundaryError
                 .filter_map(serde_json::Value::as_str)
                 .any(|tag| tag.strip_suffix('*').unwrap_or(tag) == "terminal")
         });
-    let by_class = ["class", "initialClass"].iter().any(|field| {
-        window
-            .get(field)
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(is_terminal_window_class)
-    });
+    let by_class = match_classes
+        && ["class", "initialClass"].iter().any(|field| {
+            window
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(is_terminal_window_class)
+        });
     Ok(tagged || by_class)
 }
 
@@ -652,10 +661,17 @@ impl PasteBoundary for HyprlandPasteAction {
                 crate::hyprland_bindings::PasteBehavior::Simple => {
                     requested.shortcut.binding.clone()
                 }
-                crate::hyprland_bindings::PasteBehavior::OmarchyUniversal { normal, terminal }
-                | crate::hyprland_bindings::PasteBehavior::StandardChords { normal, terminal } => {
+                crate::hyprland_bindings::PasteBehavior::OmarchyUniversal { normal, terminal } => {
                     let json = self.active_window_json().await?;
-                    if classify_hyprland_active_window(&json)? {
+                    if classify_hyprland_active_window(&json, false)? {
+                        terminal.binding.clone()
+                    } else {
+                        normal.binding.clone()
+                    }
+                }
+                crate::hyprland_bindings::PasteBehavior::StandardChords { normal, terminal } => {
+                    let json = self.active_window_json().await?;
+                    if classify_hyprland_active_window(&json, true)? {
                         terminal.binding.clone()
                     } else {
                         normal.binding.clone()
@@ -1322,7 +1338,7 @@ mod terminal_classification_tests {
     use super::classify_hyprland_active_window;
 
     fn is_terminal(json: &str) -> bool {
-        classify_hyprland_active_window(json.as_bytes()).unwrap()
+        classify_hyprland_active_window(json.as_bytes(), true).unwrap()
     }
 
     #[test]
@@ -1360,8 +1376,24 @@ mod terminal_classification_tests {
 
     #[test]
     fn no_focused_window_is_an_error() {
-        assert!(classify_hyprland_active_window(br#"{"address":"0x0"}"#).is_err());
-        assert!(classify_hyprland_active_window(br#"{"address":""}"#).is_err());
-        assert!(classify_hyprland_active_window(b"nope").is_err());
+        assert!(classify_hyprland_active_window(br#"{"address":"0x0"}"#, true).is_err());
+        assert!(classify_hyprland_active_window(br#"{"address":""}"#, true).is_err());
+        assert!(classify_hyprland_active_window(b"nope", true).is_err());
+    }
+
+    #[test]
+    fn omarchy_classification_is_tag_only() {
+        let konsole = br#"{"address":"0x1","class":"konsole","initialClass":"konsole"}"#;
+        assert!(!classify_hyprland_active_window(konsole, false).unwrap());
+        assert!(classify_hyprland_active_window(konsole, true).unwrap());
+        let tagged = br#"{"address":"0x1","class":"konsole","tags":["terminal*"]}"#;
+        assert!(classify_hyprland_active_window(tagged, false).unwrap());
+    }
+
+    #[test]
+    fn foot_flatpak_style_class_is_a_terminal() {
+        assert!(is_terminal(
+            r#"{"address":"0x1","class":"org.codeberg.dnkl.foot"}"#
+        ));
     }
 }

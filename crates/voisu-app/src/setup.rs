@@ -158,6 +158,21 @@ pub fn run_hyprland_setup(
     })
 }
 
+/// In Copy mode setup must not announce the standard-chords fallback as the
+/// paste path: nothing will be pressed. A discovered bind is still reported.
+fn setup_paste_action(
+    action: Option<VerifiedPasteAction>,
+    mode: DeliveryMode,
+) -> Option<VerifiedPasteAction> {
+    action.filter(|action| {
+        mode != DeliveryMode::Copy
+            || !matches!(
+                action.behavior,
+                crate::hyprland_bindings::PasteBehavior::StandardChords { .. }
+            )
+    })
+}
+
 /// Production adapters for the Hyprland setup flow.
 pub struct LiveHyprlandSetupActions<'a> {
     pub io: &'a mut dyn WizardIo,
@@ -184,7 +199,7 @@ impl HyprlandSetupActions for LiveHyprlandSetupActions<'_> {
     }
 
     fn discover_paste_action(&mut self) -> Option<VerifiedPasteAction> {
-        discover_live_paste_action()
+        setup_paste_action(discover_live_paste_action(), config::delivery_mode())
     }
 
     fn start_services_and_query_daemon(&mut self) -> Result<(), String> {
@@ -1112,6 +1127,20 @@ mod tests {
                 "verify-delivery"
             ]
         );
+    }
+
+    #[test]
+    fn copy_mode_setup_does_not_announce_the_standard_paste_fallback() {
+        let standard = || Some(VerifiedPasteAction::standard_chords());
+        assert!(setup_paste_action(standard(), DeliveryMode::Copy).is_none());
+        assert!(setup_paste_action(standard(), DeliveryMode::Paste).is_some());
+        let bound = FakeHyprlandSetup {
+            events: Vec::new(),
+            paste: true,
+            fail_at: None,
+        }
+        .discover_paste_action();
+        assert!(setup_paste_action(bound, DeliveryMode::Copy).is_some());
     }
 
     #[test]
