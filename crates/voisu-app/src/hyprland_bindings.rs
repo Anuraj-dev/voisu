@@ -108,6 +108,8 @@ pub struct LuaBinding {
     dispatcher: Option<String>,
     dispatcher_arguments: Option<Vec<String>>,
     managed: bool,
+    /// The Lua file the binding was read from, when known.
+    origin: Option<PathBuf>,
 }
 
 impl LuaBinding {
@@ -142,10 +144,24 @@ pub struct BindingConflict {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TriggerBindingPlan {
-    Install { key: TriggerKey },
-    AlreadyInstalled { key: TriggerKey },
-    Conflicts { conflicts: Vec<BindingConflict> },
-    Unparseable { detail: String },
+    Install {
+        key: TriggerKey,
+    },
+    AlreadyInstalled {
+        key: TriggerKey,
+    },
+    Conflicts {
+        conflicts: Vec<BindingConflict>,
+    },
+    Unparseable {
+        detail: String,
+    },
+    /// A hand-written Voisu bind on `key` (outside the managed block) would
+    /// leave two Voisu binds once Voisu writes or keeps its own.
+    DuplicateVoisu {
+        key: TriggerKey,
+        origin: Option<PathBuf>,
+    },
 }
 
 /// Occupancy used by the Hyprland Trigger Key prompt. Bindings come from the
@@ -221,6 +237,10 @@ pub enum TriggerBindingError {
     Unparseable {
         detail: String,
     },
+    DuplicateVoisuBinding {
+        key: TriggerKey,
+        origin: Option<PathBuf>,
+    },
     ReloadFailed {
         detail: String,
         backup_path: PathBuf,
@@ -277,6 +297,24 @@ impl fmt::Display for TriggerBindingError {
                 formatter,
                 "cannot safely inspect the Hyprland Lua bindings: {detail}. Recovery: fix the binding expression and rerun `{RECOVERY_COMMAND}`."
             ),
+            Self::DuplicateVoisuBinding { key, origin } => {
+                write!(
+                    formatter,
+                    "{} ({}) already has a hand-written `{VOISU_TRIGGER_DESCRIPTION}` bind outside Voisu's managed block",
+                    key.label, key.code
+                )?;
+                match origin {
+                    Some(path) => write!(formatter, " in {}", path.display())?,
+                    None => write!(
+                        formatter,
+                        " (Hyprland has it loaded; search your Hyprland config for `{VOISU_TOGGLE_COMMAND}`)"
+                    )?,
+                }
+                write!(
+                    formatter,
+                    ". Setup will not add a second Voisu bind. Recovery: delete that hand-written bind, then rerun `{RECOVERY_COMMAND}`."
+                )
+            }
             Self::ReloadFailed {
                 detail,
                 backup_path,
@@ -399,6 +437,14 @@ pub trait HyprlandController {
     fn live_bindings(&mut self) -> Result<Value, String> {
         Err("live Hyprland bindings are unavailable".to_owned())
     }
+
+    /// Returns the errors of the loaded configuration (`hyprctl
+    /// configerrors`). `hyprctl reload` reports success even when the Lua
+    /// config failed, so this is how a broken edit is detected. An `Err`
+    /// means the errors are unknown, not that the config is broken.
+    fn config_errors(&mut self) -> Result<Vec<String>, String> {
+        Err("Hyprland configuration errors are unavailable".to_owned())
+    }
 }
 
 pub struct LiveHyprlandController;
@@ -422,6 +468,55 @@ impl HyprlandController for LiveHyprlandController {
         serde_json::from_slice(&payload)
             .map_err(|error| format!("invalid `hyprctl binds -j` response: {error}"))
     }
+
+    fn config_errors(&mut self) -> Result<Vec<String>, String> {
+        let payload = crate::system::run_restricted_stdout("hyprctl", &["configerrors", "-j"])
+            .ok_or_else(|| "`hyprctl configerrors -j` returned a failure".to_owned())?;
+        parse_config_errors(&payload)
+    }
+}
+
+/// Parses `hyprctl configerrors -j`: a JSON array of strings, `[""]` when the
+/// config is clean. Blank entries are dropped; a multi-line entry becomes one
+/// error per line.
+fn parse_config_errors(payload: &[u8]) -> Result<Vec<String>, String> {
+    let entries = serde_json::from_slice::<Vec<String>>(payload)
+        .map_err(|error| format!("invalid `hyprctl configerrors -j` response: {error}"))?;
+    Ok(entries
+        .iter()
+        .flat_map(|entry| entry.lines())
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Errors in `after` that were not already in `before`. Digits are ignored
+/// when matching, because moving the managed block shifts the line numbers
+/// of errors that were already there. Each earlier error excuses one later
+/// error, so a second copy of an existing error still counts as new.
+fn new_config_errors(before: &[String], after: &[String]) -> Vec<String> {
+    let shape = |error: &str| {
+        error
+            .chars()
+            .filter(|character| !character.is_ascii_digit())
+            .collect::<String>()
+    };
+    let mut unmatched = before.iter().map(|error| shape(error)).collect::<Vec<_>>();
+    after
+        .iter()
+        .filter(|error| {
+            let error_shape = shape(error);
+            match unmatched.iter().position(|known| *known == error_shape) {
+                Some(index) => {
+                    unmatched.swap_remove(index);
+                    false
+                }
+                None => true,
+            }
+        })
+        .cloned()
+        .collect()
 }
 
 /// Whether a live binding's reported `key` claims the same physical trigger
@@ -445,71 +540,148 @@ fn live_key_claims(key: &str, live_key: &str) -> bool {
                 dispatcher: None,
                 dispatcher_arguments: None,
                 managed: false,
+                origin: None,
             }
             .is_standalone_for(*candidate)
         })
 }
 
 /// Whether the compositor reports the Trigger Key as installed: EXACTLY one
-/// live managed binding for `key`/`command` and ZERO other bindings claiming
-/// the same key. A second modmask-0 binding on the key (the stale personal Caps
-/// Lock bind that once coexisted with the managed row) makes the Trigger Key
-/// fail at press time, so verification fails closed instead of reporting
-/// success next to a shadowing binding. Bindings on other keys, inside a
-/// non-default submap, or opaque `__lua` rows that expose no key, never block.
+/// live Voisu binding for `key` and ZERO other bindings claiming the same key.
+/// A second modmask-0 binding on the key (a stale personal bind, or a
+/// hand-written Voisu bind next to the managed one) makes the Trigger Key fail
+/// at press time, so verification fails closed instead of reporting success.
+/// Bindings on other keys, inside a non-default submap, or with modifiers never
+/// block.
 pub fn hyprland_binding_is_installed(payload: &Value, key: &str, command: &str) -> bool {
-    payload.as_array().is_some_and(|bindings| {
-        let mut managed = 0_usize;
-        let mut unmanaged_same_key = 0_usize;
-        for binding in bindings {
-            // A binding inside a non-default submap only fires while that
-            // submap is active; it can neither deliver the Trigger Key nor
-            // shadow it. Hyprland reports the default submap as an absent or
-            // empty field.
-            let submap = binding
-                .get("submap")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if !submap.is_empty() && !submap.eq_ignore_ascii_case("default") {
-                continue;
-            }
-            if binding.get("modmask").and_then(Value::as_u64) != Some(0) {
-                continue;
-            }
+    live_trigger_status(payload, key, command)
+        .is_some_and(|status| status.voisu == 1 && status.others.is_empty())
+}
 
-            let dispatcher = live_dispatcher(binding);
-            let argument = binding_argument(binding).map(str::trim);
-            let native_exec = dispatcher == Some("exec")
-                && binding
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .is_some_and(|live_key| live_key_claims(key, live_key))
-                && argument == Some(command);
+/// What the live binding table holds on one Trigger Key.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct LiveTriggerStatus {
+    /// Rows identified as a Voisu Trigger Key binding.
+    voisu: usize,
+    /// Other default-submap, unmodified rows on the same key, as
+    /// `(description, command)`.
+    others: Vec<(String, String)>,
+}
 
-            // Current Hyprland Lua bindings are reported as dispatcher="__lua"
-            // with an opaque registry id in arg; the physical key and function
-            // body are intentionally not exposed by `hyprctl binds -j`. The
-            // exact Voisu-managed description is therefore the stable identity
-            // available for post-reload verification. Lua config parsing above
-            // still proves the candidate key before writing this block.
-            let lua_binding = dispatcher == Some("__lua")
-                && binding.get("description").and_then(Value::as_str)
-                    == Some(VOISU_TRIGGER_DESCRIPTION)
-                && argument.is_some_and(|value| value.parse::<u64>().is_ok());
-
-            if native_exec || lua_binding {
-                managed += 1;
-            } else if binding
-                .get("key")
-                .and_then(Value::as_str)
-                .is_some_and(|live_key| live_key_claims(key, live_key))
-            {
-                // A different unmanaged binding on the same physical key.
-                unmanaged_same_key += 1;
+/// Counts the Voisu and other rows of `hyprctl binds -j` on `key` (`code:N`).
+/// Identification is dispatcher-agnostic, because Hyprland reports the same
+/// Lua bind differently across versions: `exec` with the command (legacy
+/// `.conf`), `__lua` or `function: 0x..` with a registry id, and on 0.57
+/// `HL.Dispatcher(exec_cmd)` with an id. A Voisu row is one described
+/// `Voisu dictation`, or an `exec` row running `command`.
+fn live_trigger_status(payload: &Value, key: &str, command: &str) -> Option<LiveTriggerStatus> {
+    let rows = payload.as_array()?;
+    let mut status = LiveTriggerStatus::default();
+    for row in rows {
+        if !is_default_unmodified_row(row) {
+            continue;
+        }
+        let voisu = is_voisu_row(row, command);
+        match live_row_claims(row, key) {
+            Some(true) if voisu => status.voisu += 1,
+            Some(true) => status.others.push(describe_live_row(row)),
+            Some(false) => {}
+            // Hyprland before 0.57 reported Lua binds with no key at all. The
+            // exact Voisu description with a Lua registry id is then the only
+            // identity available; the source parse proved the key.
+            None => {
+                if voisu
+                    && live_dispatcher(row) == Some("__lua")
+                    && binding_argument(row).is_some_and(|arg| arg.trim().parse::<u64>().is_ok())
+                {
+                    status.voisu += 1;
+                }
             }
         }
-        managed == 1 && unmanaged_same_key == 0
-    })
+    }
+    Some(status)
+}
+
+/// A row in the default submap with no modifiers: the only rows that can
+/// deliver or shadow a standalone Trigger Key. Hyprland reports the default
+/// submap as an absent, empty, or `default` field.
+fn is_default_unmodified_row(row: &Value) -> bool {
+    let submap = row
+        .get("submap")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    (submap.is_empty() || submap.eq_ignore_ascii_case("default"))
+        && row.get("modmask").and_then(Value::as_u64) == Some(0)
+}
+
+fn is_voisu_row(row: &Value, command: &str) -> bool {
+    row.get("description").and_then(Value::as_str) == Some(VOISU_TRIGGER_DESCRIPTION)
+        || (live_dispatcher(row) == Some("exec")
+            && binding_argument(row).map(str::trim) == Some(command))
+}
+
+/// Whether a live row is on `key` (`code:N`). Hyprland 0.57 reports a
+/// `code:N` bind as `key: ""` with `keycode: N`; older versions and keysym
+/// binds report the `key` string. `None` means the row exposes no key.
+fn live_row_claims(row: &Value, key: &str) -> Option<bool> {
+    let keycode = row.get("keycode").and_then(Value::as_u64).unwrap_or(0);
+    if keycode != 0 {
+        let wanted = key
+            .trim()
+            .strip_prefix("code:")
+            .and_then(|code| code.trim().parse::<u64>().ok());
+        return Some(wanted == Some(keycode));
+    }
+    let live_key = row.get("key").and_then(Value::as_str).unwrap_or_default();
+    if live_key.trim().is_empty() {
+        return None;
+    }
+    Some(live_key_claims(key, live_key.trim()))
+}
+
+fn describe_live_row(row: &Value) -> (String, String) {
+    let description = row
+        .get("description")
+        .and_then(Value::as_str)
+        .filter(|description| !description.trim().is_empty())
+        .unwrap_or("(no description)")
+        .to_owned();
+    let dispatcher = row
+        .get("dispatcher")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let argument = binding_argument(row).unwrap_or_default();
+    (
+        description,
+        format!("{dispatcher} {argument}").trim().to_owned(),
+    )
+}
+
+/// Live occupancy of each preferred Trigger Key, from `hyprctl binds -j`.
+#[derive(Clone, Debug, Default)]
+struct LiveOccupancy {
+    caps_lock: LiveTriggerStatus,
+    right_alt: LiveTriggerStatus,
+}
+
+impl LiveOccupancy {
+    fn from_payload(payload: &Value) -> Self {
+        let status = |candidate: TriggerKey| {
+            live_trigger_status(payload, candidate.code, VOISU_TOGGLE_COMMAND).unwrap_or_default()
+        };
+        Self {
+            caps_lock: status(CAPS_LOCK),
+            right_alt: status(RIGHT_ALT),
+        }
+    }
+
+    fn get(&self, candidate: TriggerKey) -> &LiveTriggerStatus {
+        if candidate == CAPS_LOCK {
+            &self.caps_lock
+        } else {
+            &self.right_alt
+        }
+    }
 }
 
 fn binding_argument(binding: &Value) -> Option<&str> {
@@ -550,10 +722,21 @@ fn live_binding_identity(binding: &Value, dispatcher: &str) -> Option<String> {
     }
 }
 
+/// Parses the `o.bind` calls of a Lua source. Paste discovery uses this.
 pub fn parse_lua_bindings(source: &str) -> Result<Vec<LuaBinding>, String> {
+    parse_lua_bindings_with(source, false)
+}
+
+/// Trigger Key occupancy also reads plain Hyprland `hl.bind` calls: the
+/// managed block is written that way, and non-Omarchy configs have no `o`.
+fn parse_trigger_lua_bindings(source: &str) -> Result<Vec<LuaBinding>, String> {
+    parse_lua_bindings_with(source, true)
+}
+
+fn parse_lua_bindings_with(source: &str, include_hl_bind: bool) -> Result<Vec<LuaBinding>, String> {
     let mut bindings = Vec::new();
     for (chunk, managed) in split_lua_chunks(source)? {
-        bindings.extend(parse_lua_chunk(&chunk, managed)?);
+        bindings.extend(parse_lua_chunk(&chunk, managed, include_hl_bind)?);
     }
     Ok(bindings)
 }
@@ -1210,12 +1393,12 @@ pub fn plan_trigger_binding(source: &str, prefer_caps_lock: bool) -> TriggerBind
 pub fn plan_trigger_bindings(sources: &[&str], prefer_caps_lock: bool) -> TriggerBindingPlan {
     let mut bindings = Vec::new();
     for source in sources {
-        match parse_lua_bindings(source) {
+        match parse_trigger_lua_bindings(source) {
             Ok(parsed) => bindings.extend(parsed),
             Err(detail) => return TriggerBindingPlan::Unparseable { detail },
         }
     }
-    plan_trigger_binding_from_bindings(&bindings, prefer_caps_lock)
+    plan_trigger_binding_from_bindings(&bindings, None, prefer_caps_lock)
 }
 
 struct PlannedTriggerBinding {
@@ -1227,11 +1410,12 @@ fn plan_trigger_binding_with_imports(
     path: &Path,
     source: &str,
     files: &dyn BindingFileSystem,
+    live: Option<&Value>,
     prefer_caps_lock: bool,
 ) -> PlannedTriggerBinding {
     match load_lua_bindings_with_occupancy(path, source, files) {
         Ok(bindings) => PlannedTriggerBinding {
-            plan: plan_trigger_binding_from_bindings(&bindings, prefer_caps_lock),
+            plan: plan_trigger_binding_from_bindings(&bindings, live, prefer_caps_lock),
             bindings,
         },
         Err(detail) => PlannedTriggerBinding {
@@ -1243,6 +1427,7 @@ fn plan_trigger_binding_with_imports(
 
 fn plan_trigger_binding_from_bindings(
     bindings: &[LuaBinding],
+    live: Option<&Value>,
     prefer_caps_lock: bool,
 ) -> TriggerBindingPlan {
     if let Some(binding) = bindings.iter().find(|binding| {
@@ -1263,41 +1448,78 @@ fn plan_trigger_binding_from_bindings(
         };
     }
 
-    let unmanaged = |candidate: TriggerKey| {
+    // The live table is consulted as well as the parsed source: it sees binds
+    // in files or computed expressions the parser skips. It can only add
+    // occupancy, never hide a source conflict.
+    let live = live.map(LiveOccupancy::from_payload).unwrap_or_default();
+    let is_voisu = |binding: &LuaBinding| {
+        binding.command == VOISU_TOGGLE_COMMAND || binding.description == VOISU_TRIGGER_DESCRIPTION
+    };
+    let managed_count = |candidate: TriggerKey| {
         bindings
             .iter()
-            .find(|binding| !binding.managed && binding.is_standalone_for(candidate))
+            .filter(|binding| binding.managed && binding.is_standalone_for(candidate))
+            .count()
+    };
+    let other = |candidate: TriggerKey| -> Option<(String, String)> {
+        bindings
+            .iter()
+            .find(|binding| {
+                !binding.managed && binding.is_standalone_for(candidate) && !is_voisu(binding)
+            })
+            .map(|binding| (binding.description.clone(), binding.command.clone()))
+            .or_else(|| live.get(candidate).others.first().cloned())
+    };
+    // A hand-written Voisu bind: one in the source outside the managed block,
+    // or more live Voisu rows than the managed block accounts for.
+    let hand_written = |candidate: TriggerKey| -> Option<Option<PathBuf>> {
+        bindings
+            .iter()
+            .find(|binding| {
+                !binding.managed && binding.is_standalone_for(candidate) && is_voisu(binding)
+            })
+            .map(|binding| binding.origin.clone())
+            .or_else(|| (live.get(candidate).voisu > managed_count(candidate)).then_some(None))
     };
 
+    // Never end with two Voisu binds. One hand-written Voisu bind on a free
+    // key is kept as the Trigger Key; anything that would add a second Voisu
+    // bind next to it stops before writing and names the bind to remove.
+    let hand_written_keys = PREFERRED_TRIGGER_KEYS
+        .into_iter()
+        .filter(|&candidate| other(candidate).is_none())
+        .filter_map(|candidate| hand_written(candidate).map(|origin| (candidate, origin)))
+        .collect::<Vec<_>>();
+    let any_managed = bindings
+        .iter()
+        .any(|binding| binding.managed && binding.is_standalone());
+    if let Some((key, origin)) = hand_written_keys.first().cloned() {
+        if any_managed || hand_written_keys.len() > 1 || (key == CAPS_LOCK && !prefer_caps_lock) {
+            return TriggerBindingPlan::DuplicateVoisu { key, origin };
+        }
+        return TriggerBindingPlan::AlreadyInstalled { key };
+    }
+
     for candidate in PREFERRED_TRIGGER_KEYS {
-        let managed = bindings
-            .iter()
-            .any(|binding| binding.managed && binding.is_standalone_for(candidate));
-        if managed && unmanaged(candidate).is_none() {
+        if managed_count(candidate) > 0 && other(candidate).is_none() {
             return TriggerBindingPlan::AlreadyInstalled { key: candidate };
         }
     }
 
-    if prefer_caps_lock {
-        match unmanaged(CAPS_LOCK) {
-            None => return TriggerBindingPlan::Install { key: CAPS_LOCK },
-            Some(binding) if binding.command == VOISU_TOGGLE_COMMAND => {
-                return TriggerBindingPlan::AlreadyInstalled { key: CAPS_LOCK };
-            }
-            Some(_) => {}
-        }
+    if prefer_caps_lock && other(CAPS_LOCK).is_none() {
+        return TriggerBindingPlan::Install { key: CAPS_LOCK };
     }
-    if unmanaged(RIGHT_ALT).is_none() {
+    if other(RIGHT_ALT).is_none() {
         return TriggerBindingPlan::Install { key: RIGHT_ALT };
     }
 
     let mut conflicts = Vec::new();
     for candidate in PREFERRED_TRIGGER_KEYS {
-        if let Some(binding) = unmanaged(candidate) {
+        if let Some((description, command)) = other(candidate) {
             conflicts.push(BindingConflict {
                 candidate,
-                description: binding.description.clone(),
-                command: binding.command.clone(),
+                description,
+                command,
             });
         }
     }
@@ -1326,8 +1548,8 @@ fn load_lua_bindings_with_occupancy(
         root_source,
         files,
         &mut visited,
-        &mut |_path, source| {
-            bindings.extend(parse_lua_bindings(source)?);
+        &mut |path, source| {
+            bindings.extend(with_origin(parse_trigger_lua_bindings(source)?, path));
             Ok(())
         },
     )?;
@@ -1335,9 +1557,22 @@ fn load_lua_bindings_with_occupancy(
     if !visited.contains(&sibling_path)
         && let Some(sibling) = files.read_to_string(&sibling_path)?
     {
-        bindings.extend(parse_lua_bindings(&sibling)?);
+        bindings.extend(with_origin(
+            parse_trigger_lua_bindings(&sibling)?,
+            &sibling_path,
+        ));
     }
     Ok(bindings)
+}
+
+fn with_origin(bindings: Vec<LuaBinding>, path: &Path) -> Vec<LuaBinding> {
+    bindings
+        .into_iter()
+        .map(|binding| LuaBinding {
+            origin: Some(path.to_owned()),
+            ..binding
+        })
+        .collect()
 }
 
 fn collect_reachable_lua_sources(
@@ -1643,8 +1878,10 @@ pub fn install_trigger_binding(
         })?;
     let source = original.as_deref().unwrap_or_default();
     let backup = backup_path(path);
+    // Unavailable live bindings leave the source-only scan, as before.
+    let live = hyprland.live_bindings().ok();
     let PlannedTriggerBinding { bindings, plan } =
-        plan_trigger_binding_with_imports(path, source, files, prefer_caps_lock);
+        plan_trigger_binding_with_imports(path, source, files, live.as_ref(), prefer_caps_lock);
     let input_path = path.with_file_name("input.lua");
     let original_input =
         files
@@ -1661,6 +1898,9 @@ pub fn install_trigger_binding(
         }
         TriggerBindingPlan::Unparseable { detail } => {
             return Err(TriggerBindingError::Unparseable { detail });
+        }
+        TriggerBindingPlan::DuplicateVoisu { key, origin } => {
+            return Err(TriggerBindingError::DuplicateVoisuBinding { key, origin });
         }
         TriggerBindingPlan::AlreadyInstalled { key } => {
             let managed = bindings
@@ -1705,6 +1945,11 @@ pub fn install_trigger_binding(
         });
     }
 
+    // Errors that were already there must not block setup; only errors the
+    // edit introduces do. Unknown errors (no `hyprctl`, bad output) are not a
+    // failure: the live binding check below still runs.
+    let errors_before = hyprland.config_errors().ok();
+
     files
         .write_atomic(&backup, source)
         .map_err(|detail| TriggerBindingError::File {
@@ -1733,6 +1978,26 @@ pub fn install_trigger_binding(
         });
     }
 
+    if let Some(before) = errors_before
+        && let Ok(after) = hyprland.config_errors()
+    {
+        let new_errors = new_config_errors(&before, &after);
+        if !new_errors.is_empty() {
+            let restore_error =
+                restore_original_and_reload(files, path, original.as_deref(), hyprland);
+            return Err(TriggerBindingError::ReloadFailed {
+                detail: format!(
+                    "Hyprland reported a configuration error after Voisu added the {} ({}) bind: {}",
+                    key.label,
+                    key.code,
+                    new_errors.join("; ")
+                ),
+                backup_path: backup,
+                restore_error,
+            });
+        }
+    }
+
     match hyprland.binding_is_installed(key.code, VOISU_TOGGLE_COMMAND) {
         Ok(true) => Ok(TriggerBindingInstallReport {
             key,
@@ -1740,13 +2005,16 @@ pub fn install_trigger_binding(
             backup_path: backup,
         }),
         Ok(false) => {
+            // Read the table before rolling back so the message says what
+            // Hyprland actually loaded.
+            let status = hyprland
+                .live_bindings()
+                .ok()
+                .and_then(|payload| live_trigger_status(&payload, key.code, VOISU_TOGGLE_COMMAND));
             let restore_error =
                 restore_original_and_reload(files, path, original.as_deref(), hyprland);
             Err(TriggerBindingError::VerificationFailed {
-                detail: format!(
-                    "Hyprland did not report exactly one {} ({}) binding running `{VOISU_TOGGLE_COMMAND}` with no other default-submap binding on the same key; a duplicate (e.g. a stale personal bind on that key) must be removed before the Trigger Key can work",
-                    key.label, key.code
-                ),
+                detail: verification_failure_detail(key, status.as_ref()),
                 backup_path: backup,
                 restore_error,
             })
@@ -1760,6 +2028,33 @@ pub fn install_trigger_binding(
                 restore_error,
             })
         }
+    }
+}
+
+fn verification_failure_detail(key: TriggerKey, status: Option<&LiveTriggerStatus>) -> String {
+    let target = format!("{} ({})", key.label, key.code);
+    match status {
+        Some(status) if !status.others.is_empty() => {
+            let others = status
+                .others
+                .iter()
+                .map(|(description, command)| format!("{description} -> {command}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "another binding on {target} shadows the Trigger Key: {others}; remove it before the Trigger Key can work"
+            )
+        }
+        Some(status) if status.voisu == 0 => format!(
+            "Hyprland reloaded but loaded no `{VOISU_TRIGGER_DESCRIPTION}` binding on {target}; check `hyprctl configerrors`"
+        ),
+        Some(status) => format!(
+            "Hyprland loaded {} `{VOISU_TRIGGER_DESCRIPTION}` bindings on {target}; delete the hand-written Voisu bind outside Voisu's managed block",
+            status.voisu
+        ),
+        None => format!(
+            "Hyprland did not report exactly one `{VOISU_TRIGGER_DESCRIPTION}` binding on {target} with no other binding on that key"
+        ),
     }
 }
 
@@ -1868,8 +2163,10 @@ fn append_managed_binding(
         content.push_str("  },\n");
         content.push_str("})\n");
     }
+    // Plain Hyprland Lua: Omarchy's `o.bind` is only a wrapper around this
+    // call, and without Omarchy `o` is nil and the whole config fails.
     content.push_str(&format!(
-        "o.bind(\"{}\", \"{VOISU_TRIGGER_DESCRIPTION}\", \"{VOISU_TOGGLE_COMMAND}\")\n",
+        "hl.bind(\"{}\", hl.dsp.exec_cmd(\"{VOISU_TOGGLE_COMMAND}\"), {{ description = \"{VOISU_TRIGGER_DESCRIPTION}\" }})\n",
         key.code
     ));
     content.push_str(END_MARKER);
@@ -1949,21 +2246,36 @@ enum LuaToken {
 
 type ParsedBindArguments = (String, String, String, Option<String>, Option<Vec<String>>);
 
-fn parse_lua_chunk(source: &str, managed: bool) -> Result<Vec<LuaBinding>, String> {
+fn parse_lua_chunk(
+    source: &str,
+    managed: bool,
+    include_hl_bind: bool,
+) -> Result<Vec<LuaBinding>, String> {
     let tokens = lex_lua(source)?;
     let mut bindings = Vec::new();
     let mut index = 0;
     while index + 3 < tokens.len() {
-        let is_bind_call = matches!(
-            (&tokens[index], &tokens[index + 1], &tokens[index + 2], &tokens[index + 3]),
+        let bind_object = match (
+            &tokens[index],
+            &tokens[index + 1],
+            &tokens[index + 2],
+            &tokens[index + 3],
+        ) {
             (
                 LuaToken::Identifier(object),
                 LuaToken::Symbol('.'),
                 LuaToken::Identifier(method),
-                LuaToken::Symbol('(')
-            ) if object == "o" && method == "bind"
-        );
-        if !is_bind_call {
+                LuaToken::Symbol('('),
+            ) if method == "bind" => Some(object.as_str()),
+            _ => None,
+        };
+        if include_hl_bind && bind_object == Some("hl") {
+            let (binding, next) = parse_hl_bind_call(&tokens, index + 3, managed)?;
+            bindings.extend(binding);
+            index = next;
+            continue;
+        }
+        if bind_object != Some("o") {
             index += 1;
             continue;
         }
@@ -1980,6 +2292,7 @@ fn parse_lua_chunk(source: &str, managed: bool) -> Result<Vec<LuaBinding>, Strin
                     dispatcher,
                     dispatcher_arguments,
                     managed,
+                    origin: None,
                 });
                 index += 4;
             }
@@ -1995,6 +2308,81 @@ fn parse_lua_chunk(source: &str, managed: bool) -> Result<Vec<LuaBinding>, Strin
         }
     }
     Ok(bindings)
+}
+
+/// Parses a plain Hyprland `hl.bind(<key>, <dispatcher>, { description = .. })`
+/// call whose `(` is at `open_index`. Returns the binding (when the key is a
+/// string literal) and the index after the call. Computed keys such as
+/// `mods .. " + code:" .. code` are skipped rather than failing the whole
+/// config: the live `hyprctl binds -j` table covers what source parsing
+/// cannot see. The command is the string of an exact
+/// `hl.dsp.exec_cmd("...")` dispatcher, otherwise `<Lua dispatcher>`.
+fn parse_hl_bind_call(
+    tokens: &[LuaToken],
+    open_index: usize,
+    managed: bool,
+) -> Result<(Option<LuaBinding>, usize), String> {
+    let after_call = matching_parenthesis(tokens, open_index)?;
+    let arguments = &tokens[open_index + 1..after_call - 1];
+    let (Some(LuaToken::String(key)), Some(LuaToken::Symbol(','))) =
+        (arguments.first(), arguments.get(1))
+    else {
+        return Ok((None, after_call));
+    };
+
+    // Split the remaining arguments at top-level commas.
+    let rest = &arguments[2..];
+    let mut depth = 0_i32;
+    let mut dispatcher_end = rest.len();
+    for (index, token) in rest.iter().enumerate() {
+        match token {
+            LuaToken::Symbol('(' | '{' | '[') => depth += 1,
+            LuaToken::Symbol(')' | '}' | ']') => depth -= 1,
+            LuaToken::Symbol(',') if depth == 0 => {
+                dispatcher_end = index;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let dispatcher = &rest[..dispatcher_end];
+    let command = match dispatcher {
+        [
+            LuaToken::Identifier(hl),
+            LuaToken::Symbol('.'),
+            LuaToken::Identifier(dsp),
+            LuaToken::Symbol('.'),
+            LuaToken::Identifier(exec_cmd),
+            LuaToken::Symbol('('),
+            LuaToken::String(command),
+            LuaToken::Symbol(')'),
+        ] if hl == "hl" && dsp == "dsp" && exec_cmd == "exec_cmd" => command.clone(),
+        _ => "<Lua dispatcher>".to_owned(),
+    };
+    let options = rest.get(dispatcher_end + 1..).unwrap_or_default();
+    let description = options
+        .windows(3)
+        .find_map(|window| match window {
+            [
+                LuaToken::Identifier(name),
+                LuaToken::Symbol('='),
+                LuaToken::String(value),
+            ] if name == "description" => Some(value.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    Ok((
+        Some(LuaBinding {
+            key: key.clone(),
+            description,
+            command,
+            dispatcher: None,
+            dispatcher_arguments: None,
+            managed,
+            origin: None,
+        }),
+        after_call,
+    ))
 }
 
 /// Omarchy 4.6 stores its paste helper in a field before binding it:
@@ -2089,6 +2477,7 @@ fn occupies_preferred_trigger_key(key: &str) -> bool {
             dispatcher: None,
             dispatcher_arguments: None,
             managed: false,
+            origin: None,
         }
         .is_standalone_for(*candidate)
     })
@@ -2487,6 +2876,12 @@ mod tests {
         (directory, path)
     }
 
+    fn managed_bind_line(code: &str) -> String {
+        format!(
+            "hl.bind(\"{code}\", hl.dsp.exec_cmd(\"voisu toggle\"), {{ description = \"Voisu dictation\" }})"
+        )
+    }
+
     fn managed_block(source: &str) -> &str {
         let start = source.find(BEGIN_MARKER).expect("managed begin marker");
         let end = source.find(END_MARKER).expect("managed end marker") + END_MARKER.len();
@@ -2503,10 +2898,7 @@ mod tests {
             !block.contains("require(\"hypr.input\")") && !block.contains("require(\"input\")"),
             "managed trigger block must not load input.lua: {block}"
         );
-        assert!(
-            block.contains("o.bind(\"code:66\", \"Voisu dictation\", \"voisu toggle\")"),
-            "{block}"
-        );
+        assert!(block.contains(&managed_bind_line("code:66")), "{block}");
         let last = last_kb_options(&[block]).expect("managed kb_options");
         assert!(
             last.split(',').map(str::trim).any(|part| part == CAPS_NONE),
@@ -2522,10 +2914,7 @@ mod tests {
 
     fn assert_right_alt_managed_block(source: &str) {
         let block = managed_block(source);
-        assert!(
-            block.contains("o.bind(\"code:108\", \"Voisu dictation\", \"voisu toggle\")"),
-            "{block}"
-        );
+        assert!(block.contains(&managed_bind_line("code:108")), "{block}");
         assert!(
             !block.contains("kb_options"),
             "Right Alt must not inject kb_options: {block}"
@@ -2601,6 +2990,7 @@ o.bind("ALT, code:108", "Modified right alt", "workspace next")
                 dispatcher: None,
                 dispatcher_arguments: None,
                 managed: false,
+                origin: None,
             }
             .is_standalone()
         );
@@ -2771,7 +3161,8 @@ o.bind("SUPER + CTRL + TAB", "Former two-monitor desktop", paired_desktop_former
         let source = fs::read_to_string(&path).unwrap();
 
         assert_eq!(
-            plan_trigger_binding_with_imports(&path, &source, &LocalBindingFileSystem, true).plan,
+            plan_trigger_binding_with_imports(&path, &source, &LocalBindingFileSystem, None, true)
+                .plan,
             TriggerBindingPlan::Install { key: RIGHT_ALT }
         );
     }
@@ -2831,7 +3222,8 @@ o.bind("SUPER + CTRL + TAB", "Former two-monitor desktop", paired_desktop_former
         let source = fs::read_to_string(&path).unwrap();
 
         assert_eq!(
-            plan_trigger_binding_with_imports(&path, &source, &LocalBindingFileSystem, true).plan,
+            plan_trigger_binding_with_imports(&path, &source, &LocalBindingFileSystem, None, true)
+                .plan,
             TriggerBindingPlan::Install { key: RIGHT_ALT }
         );
     }
@@ -2884,9 +3276,14 @@ o.bind("SUPER + CTRL + TAB", "Former two-monitor desktop", paired_desktop_former
             plan_trigger_binding(source, true),
             TriggerBindingPlan::AlreadyInstalled { key: CAPS_LOCK }
         );
+        // Declining Caps Lock would add a Right Alt Voisu bind next to the
+        // hand-written Caps Lock one: refuse and name the bind to delete.
         assert_eq!(
             plan_trigger_binding(source, false),
-            TriggerBindingPlan::Install { key: RIGHT_ALT }
+            TriggerBindingPlan::DuplicateVoisu {
+                key: CAPS_LOCK,
+                origin: None
+            }
         );
     }
 
@@ -2903,7 +3300,8 @@ o.bind("SUPER + CTRL + TAB", "Former two-monitor desktop", paired_desktop_former
         let source = fs::read_to_string(&path).unwrap();
 
         assert_eq!(
-            plan_trigger_binding_with_imports(&path, &source, &LocalBindingFileSystem, true).plan,
+            plan_trigger_binding_with_imports(&path, &source, &LocalBindingFileSystem, None, true)
+                .plan,
             TriggerBindingPlan::Install { key: RIGHT_ALT }
         );
 
@@ -2915,7 +3313,8 @@ o.bind("SUPER + CTRL + TAB", "Former two-monitor desktop", paired_desktop_former
         .unwrap();
 
         assert_eq!(
-            plan_trigger_binding_with_imports(&path, &source, &LocalBindingFileSystem, true).plan,
+            plan_trigger_binding_with_imports(&path, &source, &LocalBindingFileSystem, None, true)
+                .plan,
             TriggerBindingPlan::Install { key: RIGHT_ALT }
         );
     }
@@ -2928,6 +3327,7 @@ o.bind("SUPER + CTRL + TAB", "Former two-monitor desktop", paired_desktop_former
             &path,
             "dofile(\"absent.lua\")\n",
             &LocalBindingFileSystem,
+            None,
             true,
         )
         .plan;
@@ -2940,6 +3340,7 @@ o.bind("SUPER + CTRL + TAB", "Former two-monitor desktop", paired_desktop_former
             &path,
             "dofile(\"missing\")\n",
             &LocalBindingFileSystem,
+            None,
             true,
         )
         .plan;
@@ -3544,10 +3945,9 @@ o.bind("code:108", "Lock screen", "loginctl lock-session")
         let (_directory, path) = config_dir();
         fs::write(
             &path,
-            concat!(
-                "-- BEGIN VOISU MANAGED TRIGGER\n",
-                "o.bind(\"code:108\", \"Voisu dictation\", \"voisu toggle\")\n",
-                "-- END VOISU MANAGED TRIGGER\n"
+            format!(
+                "{BEGIN_MARKER}\n{}\n{END_MARKER}\n",
+                managed_bind_line("code:108")
             ),
         )
         .unwrap();
@@ -3747,6 +4147,447 @@ o.bind("code:108", "Lock screen", "loginctl lock-session")
         assert_caps_lock_managed_block(&updated);
         assert!(!updated.contains("require("));
         assert!(!path.with_file_name("input.lua").exists());
+    }
+
+    /// The Voisu row `hyprctl binds -j` reports on Hyprland 0.57.2 for a
+    /// `code:N` exec bind, copied from a real machine (keycode varies).
+    fn hl057_voisu_row(keycode: u64) -> Value {
+        serde_json::json!({"locked":false,"mouse":false,"release":false,"repeat":false,"longPress":false,"non_consuming":false,"auto_consuming":false,"has_description":true,"modmask":0,"submap":"","submap_universal":"false","key":"","keycode":keycode,"catch_all":false,"description":"Voisu dictation","allow_input_capture":false,"dispatcher":"HL.Dispatcher(exec_cmd)","arg":"420"})
+    }
+
+    /// A real Omarchy `o.bind` row from the same machine.
+    fn omarchy_paste_row() -> Value {
+        serde_json::json!({"locked":false,"mouse":false,"release":false,"repeat":false,"longPress":false,"non_consuming":false,"auto_consuming":false,"has_description":true,"modmask":64,"submap":"","submap_universal":"false","key":"V","keycode":0,"catch_all":false,"description":"Universal paste","allow_input_capture":false,"dispatcher":"function: 0x55820725f840","arg":"100"})
+    }
+
+    fn hl057_other_row(keycode: u64, description: &str) -> Value {
+        let mut row = hl057_voisu_row(keycode);
+        row["description"] = Value::String(description.to_owned());
+        row["arg"] = Value::String("77".to_owned());
+        row
+    }
+
+    fn rows(rows: &[Value]) -> Value {
+        Value::Array(rows.to_vec())
+    }
+
+    /// A compositor whose binding table and config errors change with
+    /// reloads: before the first reload it shows `before`, after the first
+    /// reload `after`, and after the rollback reload `before` again.
+    struct ScriptedHyprland {
+        reload_calls: usize,
+        live_before: Value,
+        live_after: Value,
+        errors_before: Result<Vec<String>, String>,
+        errors_after: Result<Vec<String>, String>,
+    }
+
+    impl ScriptedHyprland {
+        fn new(live_before: Value, live_after: Value) -> Self {
+            Self {
+                reload_calls: 0,
+                live_before,
+                live_after,
+                errors_before: Ok(Vec::new()),
+                errors_after: Ok(Vec::new()),
+            }
+        }
+
+        fn loaded_edit(&self) -> bool {
+            self.reload_calls == 1
+        }
+    }
+
+    impl HyprlandController for ScriptedHyprland {
+        fn reload(&mut self) -> Result<(), String> {
+            self.reload_calls += 1;
+            Ok(())
+        }
+
+        fn binding_is_installed(&mut self, key: &str, command: &str) -> Result<bool, String> {
+            let live = self.live_bindings()?;
+            Ok(hyprland_binding_is_installed(&live, key, command))
+        }
+
+        fn live_bindings(&mut self) -> Result<Value, String> {
+            Ok(if self.loaded_edit() {
+                self.live_after.clone()
+            } else {
+                self.live_before.clone()
+            })
+        }
+
+        fn config_errors(&mut self) -> Result<Vec<String>, String> {
+            if self.loaded_edit() {
+                self.errors_after.clone()
+            } else {
+                self.errors_before.clone()
+            }
+        }
+    }
+
+    #[test]
+    fn hyprland_057_exec_cmd_rows_verify_by_keycode() {
+        let caps = rows(&[omarchy_paste_row(), hl057_voisu_row(66)]);
+        assert!(hyprland_binding_is_installed(
+            &caps,
+            CAPS_LOCK.code,
+            VOISU_TOGGLE_COMMAND
+        ));
+        assert!(!hyprland_binding_is_installed(
+            &caps,
+            RIGHT_ALT.code,
+            VOISU_TOGGLE_COMMAND
+        ));
+
+        let right_alt = rows(&[omarchy_paste_row(), hl057_voisu_row(108)]);
+        assert!(hyprland_binding_is_installed(
+            &right_alt,
+            RIGHT_ALT.code,
+            VOISU_TOGGLE_COMMAND
+        ));
+        assert!(!hyprland_binding_is_installed(
+            &right_alt,
+            CAPS_LOCK.code,
+            VOISU_TOGGLE_COMMAND
+        ));
+
+        // A Lua-callback Voisu row (`o.bind` on 0.57 with a function) with a
+        // keycode is identified the same way.
+        let mut callback = hl057_voisu_row(66);
+        callback["dispatcher"] = Value::String("function: 0x55820725f840".to_owned());
+        assert!(hyprland_binding_is_installed(
+            &rows(&[callback]),
+            CAPS_LOCK.code,
+            VOISU_TOGGLE_COMMAND
+        ));
+    }
+
+    #[test]
+    fn hyprland_057_same_keycode_conflicts_and_duplicates_fail_verification() {
+        // The other bind reports `key: ""` too; only its keycode collides.
+        let shadowed = rows(&[hl057_voisu_row(66), hl057_other_row(66, "Terminal")]);
+        let status = live_trigger_status(&shadowed, CAPS_LOCK.code, VOISU_TOGGLE_COMMAND).unwrap();
+        assert_eq!(status.voisu, 1);
+        assert_eq!(status.others.len(), 1);
+        assert!(!hyprland_binding_is_installed(
+            &shadowed,
+            CAPS_LOCK.code,
+            VOISU_TOGGLE_COMMAND
+        ));
+
+        let twice = rows(&[hl057_voisu_row(108), hl057_voisu_row(108)]);
+        assert!(!hyprland_binding_is_installed(
+            &twice,
+            RIGHT_ALT.code,
+            VOISU_TOGGLE_COMMAND
+        ));
+
+        // A modified or submapped bind on the same keycode never blocks.
+        let mut modified = hl057_other_row(66, "Terminal");
+        modified["modmask"] = serde_json::json!(64);
+        let mut submapped = hl057_other_row(66, "Resize");
+        submapped["submap"] = Value::String("resize".to_owned());
+        assert!(hyprland_binding_is_installed(
+            &rows(&[hl057_voisu_row(66), modified, submapped]),
+            CAPS_LOCK.code,
+            VOISU_TOGGLE_COMMAND
+        ));
+    }
+
+    #[test]
+    fn verification_failure_messages_name_what_hyprland_loaded() {
+        let none = live_trigger_status(&rows(&[]), CAPS_LOCK.code, VOISU_TOGGLE_COMMAND);
+        let zero = verification_failure_detail(CAPS_LOCK, none.as_ref());
+        assert!(zero.contains("loaded no"), "{zero}");
+        assert!(!zero.contains("duplicate"), "{zero}");
+
+        let doubled = live_trigger_status(
+            &rows(&[hl057_voisu_row(66), hl057_voisu_row(66)]),
+            CAPS_LOCK.code,
+            VOISU_TOGGLE_COMMAND,
+        );
+        let two = verification_failure_detail(CAPS_LOCK, doubled.as_ref());
+        assert!(two.contains("loaded 2"), "{two}");
+        assert!(two.contains("hand-written"), "{two}");
+
+        let shadowed = live_trigger_status(
+            &rows(&[hl057_voisu_row(66), hl057_other_row(66, "Terminal")]),
+            CAPS_LOCK.code,
+            VOISU_TOGGLE_COMMAND,
+        );
+        let other = verification_failure_detail(CAPS_LOCK, shadowed.as_ref());
+        assert!(other.contains("Terminal"), "{other}");
+        assert_ne!(zero, two);
+    }
+
+    #[test]
+    fn hl_bind_calls_are_trigger_occupancy_and_computed_keys_are_skipped() {
+        // end-4 dots-hyprland style: computed chords plus plain hl.bind.
+        let source = r#"
+for i = 1, 9 do
+  local code = 9 + i
+  hl.bind(mods .. " + code:" .. code, hl.dsp.focus({ workspace = i }), { description = "Workspace " .. i })
+end
+hl.bind("SUPER + Return", hl.dsp.exec_cmd("kitty"), { description = "Terminal" })
+hl.bind("code:66", hl.dsp.exec_cmd("kitty"), { description = "Caps terminal" })
+"#;
+        let bindings = parse_trigger_lua_bindings(source).unwrap();
+        assert_eq!(bindings.len(), 2, "{bindings:?}");
+        assert_eq!(bindings[1].key, "code:66");
+        assert_eq!(bindings[1].command, "kitty");
+        assert_eq!(bindings[1].description, "Caps terminal");
+        assert_eq!(
+            plan_trigger_binding(source, true),
+            TriggerBindingPlan::Install { key: RIGHT_ALT }
+        );
+        // Paste discovery keeps reading only `o.bind`.
+        assert!(parse_lua_bindings(source).unwrap().is_empty());
+
+        let computed_only = r#"hl.bind(mods .. " + code:" .. code, hl.dsp.exec_cmd("x"))"#;
+        assert_eq!(
+            plan_trigger_binding(computed_only, true),
+            TriggerBindingPlan::Install { key: CAPS_LOCK }
+        );
+    }
+
+    #[test]
+    fn non_omarchy_config_gets_a_plain_hyprland_bind() {
+        let (_directory, path) = config_dir();
+        let original = concat!(
+            "-- CachyOS + end-4: no Omarchy, so `o` is nil\n",
+            "hl.bind(\"SUPER + Return\", hl.dsp.exec_cmd(\"kitty\"), { description = \"Terminal\" })\n",
+        );
+        fs::write(&path, original).unwrap();
+        let mut hyprland =
+            ScriptedHyprland::new(rows(&[]), rows(&[omarchy_paste_row(), hl057_voisu_row(66)]));
+
+        let report =
+            install_trigger_binding(&path, &LocalBindingFileSystem, &mut hyprland, true).unwrap();
+
+        assert_eq!(report.key, CAPS_LOCK);
+        assert!(report.changed);
+        let updated = fs::read_to_string(&path).unwrap();
+        assert_caps_lock_managed_block(&updated);
+        let block = managed_block(&updated);
+        assert!(!block.contains("o."), "{block}");
+        assert!(block.contains(&managed_bind_line("code:66")), "{block}");
+        assert_eq!(hyprland.reload_calls, 1);
+
+        // A rerun recognizes its own hl.bind block and writes nothing.
+        let mut rerun =
+            ScriptedHyprland::new(rows(&[hl057_voisu_row(66)]), rows(&[hl057_voisu_row(66)]));
+        let report =
+            install_trigger_binding(&path, &LocalBindingFileSystem, &mut rerun, true).unwrap();
+        assert!(!report.changed);
+        assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+    }
+
+    #[test]
+    fn old_omarchy_managed_block_is_replaced_with_hl_bind() {
+        let (_directory, path) = config_dir();
+        fs::write(
+            &path,
+            concat!(
+                "-- user bindings\n",
+                "\n-- BEGIN VOISU MANAGED TRIGGER\n",
+                "-- Caps Lock is the Trigger Key; disable lock on that key.\n",
+                "hl.config({\n  input = {\n    kb_options = \"caps:none,shift:both_capslock_cancel\",\n  },\n})\n",
+                "o.bind(\"code:66\", \"Voisu dictation\", \"voisu toggle\")\n",
+                "-- END VOISU MANAGED TRIGGER\n"
+            ),
+        )
+        .unwrap();
+        // The old block is loaded: Hyprland 0.57 shows it as exec_cmd.
+        let mut hyprland =
+            ScriptedHyprland::new(rows(&[hl057_voisu_row(66)]), rows(&[hl057_voisu_row(66)]));
+
+        let report =
+            install_trigger_binding(&path, &LocalBindingFileSystem, &mut hyprland, true).unwrap();
+
+        assert_eq!(report.key, CAPS_LOCK);
+        assert!(report.changed);
+        let updated = fs::read_to_string(&path).unwrap();
+        assert_eq!(updated.matches(BEGIN_MARKER).count(), 1);
+        assert!(!updated.contains("o.bind"), "{updated}");
+        assert!(updated.starts_with("-- user bindings\n"));
+        assert_caps_lock_managed_block(&updated);
+    }
+
+    #[test]
+    fn preexisting_config_errors_do_not_block_but_new_ones_roll_back() {
+        let (_directory, path) = config_dir();
+        let original = "-- user bindings\n";
+        fs::write(&path, original).unwrap();
+        let existing = "/home/u/.config/hypr/monitors.lua:12: unknown monitor".to_owned();
+
+        let mut tolerated = ScriptedHyprland::new(rows(&[]), rows(&[hl057_voisu_row(66)]));
+        tolerated.errors_before = Ok(vec![existing.clone()]);
+        tolerated.errors_after = Ok(vec![existing.clone()]);
+        let report =
+            install_trigger_binding(&path, &LocalBindingFileSystem, &mut tolerated, true).unwrap();
+        assert!(report.changed);
+
+        fs::write(&path, original).unwrap();
+        let lua_error =
+            "/home/u/.config/hypr/hyprland.lua:4: attempt to index a nil value (global 'o')"
+                .to_owned();
+        // `hyprctl reload` still "succeeds" and no Voisu bind is loaded.
+        let mut broken = ScriptedHyprland::new(rows(&[]), rows(&[]));
+        broken.errors_before = Ok(vec![existing.clone()]);
+        broken.errors_after = Ok(vec![existing, lua_error]);
+        let error = install_trigger_binding(&path, &LocalBindingFileSystem, &mut broken, true)
+            .expect_err("a new Hyprland config error must fail setup");
+        let message = error.to_string();
+        assert!(message.contains("global 'o'"), "{message}");
+        assert!(!message.contains("unknown monitor"), "{message}");
+        assert!(!message.contains("duplicate"), "{message}");
+        assert!(
+            message.contains("previous configuration was restored"),
+            "{message}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(broken.reload_calls, 2);
+
+        // Unknown errors are not a failure; the binding check decides.
+        fs::write(&path, original).unwrap();
+        let mut unknown = ScriptedHyprland::new(rows(&[]), rows(&[hl057_voisu_row(66)]));
+        unknown.errors_before = Err("no hyprctl".to_owned());
+        unknown.errors_after = Ok(vec!["something".to_owned()]);
+        install_trigger_binding(&path, &LocalBindingFileSystem, &mut unknown, true).unwrap();
+    }
+
+    #[test]
+    fn zero_loaded_voisu_binds_reports_that_not_a_duplicate() {
+        let (_directory, path) = config_dir();
+        fs::write(&path, "-- user bindings\n").unwrap();
+        let mut hyprland = ScriptedHyprland::new(rows(&[]), rows(&[omarchy_paste_row()]));
+
+        let error = install_trigger_binding(&path, &LocalBindingFileSystem, &mut hyprland, true)
+            .expect_err("no loaded bind must fail verification");
+        let message = error.to_string();
+        assert!(message.contains("loaded no"), "{message}");
+        assert!(!message.contains("duplicate"), "{message}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "-- user bindings\n");
+    }
+
+    #[test]
+    fn config_errors_parse_and_compare_ignoring_shifted_line_numbers() {
+        assert!(parse_config_errors(br#"[""]"#).unwrap().is_empty());
+        assert_eq!(
+            parse_config_errors(br#"["a.lua:1: x\nb.lua:2: y", ""]"#).unwrap(),
+            vec!["a.lua:1: x".to_owned(), "b.lua:2: y".to_owned()]
+        );
+        assert!(parse_config_errors(b"not json").is_err());
+
+        let before = vec!["hyprland.lua:40: bad value".to_owned()];
+        // The same error moved up when the managed block was rewritten.
+        assert!(new_config_errors(&before, &["hyprland.lua:31: bad value".to_owned()]).is_empty());
+        // A second copy is new.
+        assert_eq!(
+            new_config_errors(
+                &before,
+                &[
+                    "hyprland.lua:31: bad value".to_owned(),
+                    "hyprland.lua:52: bad value".to_owned()
+                ]
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn live_only_conflict_on_caps_lock_falls_back_to_right_alt() {
+        let (_directory, path) = config_dir();
+        fs::write(&path, "-- user bindings\n").unwrap();
+        // Bound in a file the source parse never reached.
+        let terminal = hl057_other_row(66, "Caps terminal");
+        let mut hyprland = ScriptedHyprland::new(
+            rows(std::slice::from_ref(&terminal)),
+            rows(&[terminal, hl057_voisu_row(108)]),
+        );
+
+        let report =
+            install_trigger_binding(&path, &LocalBindingFileSystem, &mut hyprland, true).unwrap();
+
+        assert_eq!(report.key, RIGHT_ALT);
+        assert_right_alt_managed_block(&fs::read_to_string(&path).unwrap());
+    }
+
+    #[test]
+    fn live_conflicts_on_both_keys_stop_before_writing() {
+        let (_directory, path) = config_dir();
+        fs::write(&path, "-- user bindings\n").unwrap();
+        let live = rows(&[
+            hl057_other_row(66, "Caps terminal"),
+            hl057_other_row(108, "Launcher"),
+        ]);
+        let mut hyprland = ScriptedHyprland::new(live.clone(), live);
+
+        let error = install_trigger_binding(&path, &LocalBindingFileSystem, &mut hyprland, true)
+            .expect_err("both keys are bound live");
+        let message = error.to_string();
+        assert!(
+            message.contains("Caps terminal") && message.contains("Launcher"),
+            "{message}"
+        );
+        assert_eq!(hyprland.reload_calls, 0);
+        assert!(!backup_path(&path).exists());
+    }
+
+    #[test]
+    fn hand_written_voisu_bind_next_to_managed_block_is_refused() {
+        // Live only: the hand-written bind sits in a file Voisu cannot read.
+        let (_directory, path) = config_dir();
+        let original = format!(
+            "{BEGIN_MARKER}\n{}\n{END_MARKER}\n",
+            managed_bind_line("code:108")
+        );
+        fs::write(&path, &original).unwrap();
+        let live = rows(&[hl057_voisu_row(108), hl057_voisu_row(108)]);
+        let mut hyprland = ScriptedHyprland::new(live.clone(), live);
+
+        let error = install_trigger_binding(&path, &LocalBindingFileSystem, &mut hyprland, true)
+            .expect_err("two Voisu binds must not be accepted");
+        let message = error.to_string();
+        assert!(message.contains("hand-written"), "{message}");
+        assert!(message.contains("Right Alt"), "{message}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(hyprland.reload_calls, 0);
+
+        // In a readable file: the message names it.
+        let custom = path.with_file_name("keybinds.lua");
+        fs::write(
+            &custom,
+            "hl.bind(\"code:108\", hl.dsp.exec_cmd(\"voisu toggle\"), {description=\"Voisu dictation\"})\n",
+        )
+        .unwrap();
+        fs::write(&path, format!("dofile(\"keybinds.lua\")\n{original}")).unwrap();
+        let mut hyprland = ScriptedHyprland::new(rows(&[]), rows(&[]));
+        let error = install_trigger_binding(&path, &LocalBindingFileSystem, &mut hyprland, true)
+            .expect_err("a hand-written Voisu bind next to the managed block");
+        assert!(
+            error.to_string().contains(&custom.display().to_string()),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn hand_written_voisu_bind_alone_is_kept_as_the_trigger() {
+        // Amit's case: a hand-written Right Alt bind and no managed block.
+        let (_directory, path) = config_dir();
+        let original = "-- user bindings\n";
+        fs::write(&path, original).unwrap();
+        let live = rows(&[omarchy_paste_row(), hl057_voisu_row(108)]);
+        let mut hyprland = ScriptedHyprland::new(live.clone(), live);
+
+        let report =
+            install_trigger_binding(&path, &LocalBindingFileSystem, &mut hyprland, true).unwrap();
+
+        assert_eq!(report.key, RIGHT_ALT);
+        assert!(!report.changed);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
 
     const OMARCHY_PASTE_SOURCE: &str = r#"
