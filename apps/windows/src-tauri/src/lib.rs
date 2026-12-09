@@ -37,14 +37,16 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_opener::OpenerExt as _;
 use voisu_cloud::ProviderHttpClient;
-use voisu_core::{Provider, SecretStore, Tone};
+use voisu_core::{
+    INSTANT_KEY_PROMPT, NarilabsFailure, Provider, ProviderKeyStatus, SecretStore, Tone,
+};
 
 #[cfg(any(windows, target_os = "macos"))]
 use platform::hotkey::{is_dead_key, key_label};
 use platform::permissions::{self, Pane, Permissions};
 use platform::secrets::CredentialManagerStore;
-use settings::{KeepMicReady, OverlayPosition, Settings};
-use setup::{KeyInputs, KeyResult};
+use settings::{CloudModel, KeepMicReady, OverlayPosition, Settings};
+use setup::{KEY_STORE, KeyInput, KeyInputs, KeyResult, ModelRefusal};
 use star_prompt::StarPrompt;
 use trigger_key::TriggerChord;
 
@@ -68,9 +70,12 @@ pub struct AppState {
     tray: OnceLock<tray::TrayHandles>,
 }
 
-pub(crate) fn keys_ready() -> bool {
+/// Whether the chosen cloud model's keys are stored: Groq and Deepgram for
+/// Accurate, Nari Labs for Instant.
+pub(crate) fn keys_ready(app: &AppHandle) -> bool {
+    let model = app.state::<AppState>().settings.lock().unwrap().cloud_model;
     let mut store = CredentialManagerStore;
-    store.has_key(Provider::Groq) && store.has_key(Provider::Deepgram)
+    setup::keys_ready(model, |provider| store.has_key(provider))
 }
 
 /// Puts the tray's ready state in step with the keys and the chosen mode.
@@ -121,6 +126,19 @@ pub(crate) fn apply_autostart(app: &AppHandle, enabled: bool) -> bool {
 struct UiState {
     groq_saved: bool,
     deepgram_saved: bool,
+    narilabs_saved: bool,
+    /// Accurate (Groq and Deepgram) or Instant (Nari Labs).
+    cloud_model: CloudModel,
+    /// Every cloud model's chip label and subtitle, shared with Linux.
+    cloud_models: Vec<UiCloudModel>,
+    /// What to tell someone who chooses Instant without a Nari Labs key.
+    instant_key_prompt: &'static str,
+    /// Why the last Instant Recording failed at Nari Labs; shown only while
+    /// Recordings run Instant.
+    instant_failure: Option<UiInstantFailure>,
+    /// Every Nari runtime message, so Home's hero never repeats one as a
+    /// generic failure detail, even once Recordings stopped running Instant.
+    instant_failure_messages: Vec<&'static str>,
     autostart: bool,
     version: String,
     auto_paste: bool,
@@ -168,6 +186,28 @@ struct UiState {
     /// Local mode's download and error state; `None` off Windows, where the
     /// window offers no Local.
     local: Option<local::LocalUi>,
+}
+
+#[derive(Serialize)]
+struct UiCloudModel {
+    id: CloudModel,
+    label: &'static str,
+    subtitle: &'static str,
+}
+
+#[derive(Serialize)]
+struct UiInstantFailure {
+    reason: NarilabsFailure,
+    message: &'static str,
+}
+
+impl UiInstantFailure {
+    fn of(failure: NarilabsFailure) -> Self {
+        Self {
+            reason: failure,
+            message: failure.runtime_message(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -262,6 +302,23 @@ fn get_state(app: AppHandle) -> UiState {
     UiState {
         groq_saved: store.has_key(Provider::Groq),
         deepgram_saved: store.has_key(Provider::Deepgram),
+        narilabs_saved: store.has_key(Provider::Narilabs),
+        cloud_model: settings.cloud_model,
+        cloud_models: CloudModel::ALL
+            .into_iter()
+            .map(|id| UiCloudModel {
+                id,
+                label: id.label(),
+                subtitle: id.subtitle(),
+            })
+            .collect(),
+        instant_key_prompt: INSTANT_KEY_PROMPT,
+        instant_failure: engine::instant_failure(&app)
+            .filter(|_| settings.runs_instant())
+            .map(UiInstantFailure::of),
+        instant_failure_messages: NarilabsFailure::ALL
+            .map(NarilabsFailure::runtime_message)
+            .to_vec(),
         autostart: autostart_enabled(&app),
         version: app.package_info().version.to_string(),
         auto_paste: settings.auto_paste,
@@ -575,36 +632,65 @@ fn notify_star(app: &AppHandle) {
 #[derive(Serialize)]
 struct SaveOutcome {
     saved: bool,
-    groq: KeyResult,
-    deepgram: KeyResult,
+    /// One result per provider this save involved; `null` for the others.
+    groq: Option<KeyResult>,
+    deepgram: Option<KeyResult>,
+    narilabs: Option<KeyResult>,
 }
 
+/// Checks and stores pasted keys. Setup passes the `cloud_model` it
+/// finishes with: that model's keys must then all pass, and the model is
+/// saved with them. Instant goes through `set_cloud_model`, so a stored Nari
+/// Labs key is checked live too. The API keys page passes none: only the
+/// pasted key is checked and stored.
 #[tauri::command]
 async fn save_keys(
     app: AppHandle,
     groq: Option<String>,
     deepgram: Option<String>,
+    narilabs: Option<String>,
+    cloud_model: Option<CloudModel>,
 ) -> Result<SaveOutcome, String> {
+    if cloud_model == Some(CloudModel::Instant) {
+        let narilabs = match set_cloud_model(app, CloudModel::Instant, narilabs).await {
+            Ok(_) => setup::status_result(Provider::Narilabs, ProviderKeyStatus::Valid),
+            Err(refusal) if refusal.reason == "save" => return Err(refusal.message),
+            Err(refusal) => KeyResult::invalid(refusal.message),
+        };
+        return Ok(SaveOutcome {
+            saved: narilabs.passes(),
+            groq: None,
+            deepgram: None,
+            narilabs: Some(narilabs),
+        });
+    }
     let mut store = CredentialManagerStore;
+    let mut input = |pasted: Option<String>, provider: Provider| KeyInput {
+        pasted,
+        saved: store.has_key(provider),
+    };
     let inputs = KeyInputs {
-        groq,
-        deepgram,
-        groq_saved: store.has_key(Provider::Groq),
-        deepgram_saved: store.has_key(Provider::Deepgram),
+        groq: input(groq, Provider::Groq),
+        deepgram: input(deepgram, Provider::Deepgram),
+        narilabs: input(narilabs, Provider::Narilabs),
+        required: cloud_model.map_or(&[][..], setup::required_providers),
     };
     let evaluation = setup::evaluate(inputs, |provider, credential| async move {
         ProviderHttpClient.check(provider, credential).await
     })
     .await;
+    let state_of = |result: &Option<KeyResult>| result.as_ref().map(|result| result.state);
     // Statuses only: the outcome never includes key material.
     tracing::info!(
-        groq = ?evaluation.groq.state,
-        deepgram = ?evaluation.deepgram.state,
+        groq = ?state_of(&evaluation.groq),
+        deepgram = ?state_of(&evaluation.deepgram),
+        narilabs = ?state_of(&evaluation.narilabs),
         "key check"
     );
 
-    let saved = !evaluation.to_store.is_empty();
-    let mut written = 0;
+    let all_pass = evaluation.all_pass();
+    let mut saved = !evaluation.to_store.is_empty();
+    let mut written = Vec::new();
     let mut failed = None;
     for (provider, credential) in evaluation.to_store {
         if let Err(error) = store.replace(provider, credential) {
@@ -616,35 +702,79 @@ async fn save_keys(
             failed = Some(provider);
             break;
         }
-        written += 1;
-    }
-    if written > 0 {
-        tracing::info!(written, "keys saved");
-        on_keys_saved(&app);
+        written.push(provider);
     }
     if let Some(provider) = failed {
-        let also = if written > 0 {
-            " The other key was saved."
-        } else {
+        if !written.is_empty() {
+            on_keys_saved(&app);
+        }
+        let also = if written.is_empty() {
             ""
+        } else {
+            " The other key was saved."
         };
         return Err(format!(
             "{KEY_STORE} refused to save the {} key.{also}",
             setup::provider_name(provider)
         ));
     }
+    // Setup's model takes effect once its keys are in place.
+    if let Some(model) = cloud_model.filter(|_| all_pass) {
+        try_update_settings(&app, |settings| settings.cloud_model = model)?;
+        tracing::info!(?model, "cloud model");
+        saved = true;
+    }
+    // A new Nari key may fix what the Home failure line shows.
+    if written.contains(&Provider::Narilabs) {
+        engine::set_instant_failure(&app, None);
+    }
+    if saved {
+        tracing::info!(written = written.len(), "keys saved");
+        on_keys_saved(&app);
+    }
     Ok(SaveOutcome {
         saved,
         groq: evaluation.groq,
         deepgram: evaluation.deepgram,
+        narilabs: evaluation.narilabs,
     })
 }
 
-const KEY_STORE: &str = if cfg!(target_os = "macos") {
-    "The macOS Keychain"
-} else {
-    "Windows Credential Manager"
-};
+const ACCURATE_NEEDS_KEYS: &str =
+    "Accurate needs your Groq and Deepgram keys. Add them in API keys.";
+
+/// Switches the cloud model; the next Recording uses it, one in flight keeps
+/// its own. Instant switches only on a passing live check of the Nari Labs
+/// key: `narilabs_key` when the window pasted one (stored once it passes),
+/// else the stored key. Accurate needs both its keys stored. A refusal
+/// changes nothing, and no key is ever deleted.
+#[tauri::command]
+async fn set_cloud_model(
+    app: AppHandle,
+    model: CloudModel,
+    narilabs_key: Option<String>,
+) -> Result<CloudModel, ModelRefusal> {
+    let mut store = CredentialManagerStore;
+    let commit = || try_update_settings(&app, |settings| settings.cloud_model = model).map(drop);
+    match model {
+        CloudModel::Accurate if !setup::keys_ready(model, |p| store.has_key(p)) => {
+            return Err(ModelRefusal::new("needsKeys", ACCURATE_NEEDS_KEYS));
+        }
+        CloudModel::Accurate => commit().map_err(|message| ModelRefusal::new("save", message))?,
+        CloudModel::Instant => {
+            let check = |credential| async move {
+                ProviderHttpClient
+                    .check(Provider::Narilabs, credential)
+                    .await
+            };
+            setup::use_instant(&mut store, narilabs_key, check, commit).await?
+        }
+    }
+    tracing::info!(?model, "cloud model");
+    engine::set_instant_failure(&app, None);
+    on_keys_saved(&app);
+    Ok(model)
+}
 
 /// After keys are written: refresh the tray and, once both keys are stored
 /// for the first time, switch Start at login on. The default counts as
@@ -652,7 +782,7 @@ const KEY_STORE: &str = if cfg!(target_os = "macos") {
 /// next save.
 fn on_keys_saved(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let ready = keys_ready();
+    let ready = keys_ready(app);
     refresh_tray(app);
     let pending = ready && !state.settings.lock().unwrap().autostart_default_applied;
     if pending && apply_autostart(app, true) {
@@ -675,6 +805,7 @@ fn set_autostart(app: AppHandle, enabled: bool) -> bool {
 enum KeyPage {
     Groq,
     Deepgram,
+    Narilabs,
 }
 
 /// Opens a fixed provider page; the webview cannot choose the URL.
@@ -683,6 +814,7 @@ fn open_key_page(app: AppHandle, provider: KeyPage) -> Result<(), String> {
     let url = match provider {
         KeyPage::Groq => "https://console.groq.com/keys",
         KeyPage::Deepgram => "https://console.deepgram.com/",
+        KeyPage::Narilabs => "https://app.narilabs.com/keys",
     };
     app.opener()
         .open_url(url, None::<&str>)
@@ -802,6 +934,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             save_keys,
+            set_cloud_model,
             set_autostart,
             set_auto_paste,
             start_overlay_move,

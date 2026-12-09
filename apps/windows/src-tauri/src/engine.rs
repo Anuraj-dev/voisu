@@ -4,6 +4,8 @@
 //! reconciled by the same voisu-core decision pipeline the Linux daemon runs,
 //! then formatted locally exactly as Linux does.
 //!
+//! The Instant cloud model runs Nari Labs alone, as Linux does.
+//!
 //! With opt-in Local mode (Windows only, ADR 0014) no audio leaves the PC:
 //! the whole Recording goes to the private whisper.cpp worker at stop
 //! ([`crate::local`]) and the Transcript is formatted the same way.
@@ -17,6 +19,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,13 +28,15 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use voisu_cloud::dpr_local::render_dpr_local;
 use voisu_cloud::{
     CleanupSupervisor, CloudHost, DeepgramProvider, GroqProvider, MergeResultValidator,
+    NarilabsProvider,
 };
 use voisu_core::{
     ActiveCapture, AudioChunk, BoundaryError, BoundaryFuture, BoundaryKind, CancelRegistry,
     CaptureLimit, CapturedAudio, Credential, DEFAULT_RENDERING_POLICY, EnglishEligibilityOutcome,
-    PreparedTranscriptDecision, Provider, ProviderCoordinator, ProviderStreams,
-    ResolvedRecordingLanguages, SecretStore, SourceTranscript, Tone, TranscriptProvider,
-    TranscriptValidator, apply_tone, sanitize_source_transcripts,
+    INSTANT_KEY_PROMPT, NarilabsFailure, PreparedTranscriptDecision, Provider, ProviderCoordinator,
+    ProviderStream, ProviderStreams, ResolvedRecordingLanguages, SecretStore, SourceTranscript,
+    Tone, TranscriptProvider, TranscriptValidator, apply_single_provider_fixes, apply_tone,
+    sanitize_source_transcripts,
 };
 
 use crate::gesture::Action;
@@ -58,6 +63,7 @@ const LANGUAGE: &str = "en";
 const KEYS_MISSING: &str = "Add your Groq and Deepgram keys to start dictating.";
 /// Local was chosen, but Cloud runs until its model has downloaded.
 const KEYS_MISSING_WHILE_DOWNLOADING: &str = "Using Cloud until the model finishes, and Cloud needs your Groq and Deepgram keys. Add them, or wait for the download.";
+const INSTANT_KEY_MISSING_WHILE_DOWNLOADING: &str = "Using Cloud until the model finishes, and Instant needs your Nari Labs key. Add it, or wait for the download.";
 /// Tells the trigger that the engine finished or refused a Recording.
 pub type EndedSink = Arc<dyn Fn(u64) + Send + Sync>;
 
@@ -133,6 +139,82 @@ impl CloudHost for WindowsCloudHost {
     }
 }
 
+/// The host for an Instant Recording: the Nari Labs key loaded before the
+/// mic opened, and the engine's cleanup supervisor. Instant asks for no
+/// other key and never runs Intent Reconstruction.
+struct InstantHost {
+    cleanup: CleanupSupervisor,
+    narilabs: Credential,
+}
+
+impl CloudHost for InstantHost {
+    fn cleanup(&self) -> &CleanupSupervisor {
+        &self.cleanup
+    }
+
+    fn load_credential(&self, provider: Provider) -> Result<Credential, BoundaryError> {
+        match provider {
+            Provider::Narilabs => Ok(self.narilabs.clone()),
+            _ => Err(BoundaryError::new(
+                BoundaryKind::SecretStorage,
+                "Instant uses only the Nari Labs key",
+            )),
+        }
+    }
+
+    fn prepare_intent_credential(
+        &self,
+        _cancel: Arc<CancelRegistry>,
+    ) -> BoundaryFuture<'static, Credential> {
+        Box::pin(async {
+            Err(BoundaryError::new(
+                BoundaryKind::Validation,
+                "Instant runs no Intent Reconstruction",
+            ))
+        })
+    }
+}
+
+/// Deepgram's slot in an Instant Recording, as the Linux daemon's disabled
+/// Deepgram: the coordinator takes two streams, and this one opens no
+/// network, drops every chunk and completes at once without a Source
+/// Transcript, so the coordinator waits on Nari Labs alone.
+struct UnusedDeepgram;
+
+const UNUSED_DEEPGRAM: &str = "Deepgram not used by Instant";
+
+impl ProviderStream for UnusedDeepgram {
+    fn provider(&self) -> Provider {
+        Provider::Deepgram
+    }
+
+    fn send_audio(&mut self, _chunk: AudioChunk) -> BoundaryFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn abort(self: Box<Self>) -> BoundaryFuture<'static, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn complete(&mut self, _audio: CapturedAudio) -> BoundaryFuture<'_, SourceTranscript> {
+        Box::pin(async { Err(BoundaryError::new(BoundaryKind::Provider, UNUSED_DEEPGRAM)) })
+    }
+}
+
+/// Why a failed Instant Recording failed at Nari Labs. Only provider
+/// failures count; one without a Nari runtime message (the Provider
+/// Deadline) is unreachable. Nothing falls back to Accurate by itself.
+pub fn instant_failure_of(error: &BoundaryError) -> Option<NarilabsFailure> {
+    matches!(
+        error.kind(),
+        BoundaryKind::Provider | BoundaryKind::ProviderAuthentication
+    )
+    .then(|| {
+        NarilabsFailure::from_runtime_message(error.public_message())
+            .unwrap_or(NarilabsFailure::Unreachable)
+    })
+}
+
 /// Engine state the UI reads, in memory only: the last Transcript and the
 /// phase of the dictation under way.
 #[derive(Default)]
@@ -141,6 +223,27 @@ pub struct EngineState {
     /// The phase under way and when its Recording started; `None` once it
     /// ends.
     phase: Mutex<Option<(Phase, Instant)>>,
+    /// Why the last Instant Recording failed at Nari Labs.
+    instant_failure: Mutex<Option<NarilabsFailure>>,
+}
+
+pub fn instant_failure(app: &AppHandle) -> Option<NarilabsFailure> {
+    *app.try_state::<EngineState>()?
+        .instant_failure
+        .lock()
+        .unwrap()
+}
+
+/// Tells the window only when the failure changed.
+pub fn set_instant_failure(app: &AppHandle, failure: Option<NarilabsFailure>) {
+    let Some(engine) = app.try_state::<EngineState>() else {
+        return;
+    };
+    let changed =
+        std::mem::replace(&mut *engine.instant_failure.lock().unwrap(), failure) != failure;
+    if changed {
+        let _ = app.emit(crate::STATE_CHANGED, ());
+    }
 }
 
 /// The dictation under way, so a window opened during one starts from it.
@@ -204,6 +307,7 @@ pub fn start(app: &AppHandle, ended: EndedSink) -> UnboundedSender<Action> {
         },
         microphone,
         ended,
+        instant: AtomicBool::new(false),
     };
     tauri::async_runtime::spawn(engine.run(rx));
     tx
@@ -214,6 +318,9 @@ struct Engine {
     host: WindowsCloudHost,
     microphone: CpalCapture,
     ended: EndedSink,
+    /// The Recording under way runs Instant. One Recording at a time: set as
+    /// its route is chosen, read until it settles.
+    instant: AtomicBool,
 }
 
 /// How the capture phase of a Recording ended.
@@ -255,6 +362,8 @@ enum Captured {
 enum Backend {
     /// Deepgram live and Groq at stop.
     Cloud(ProviderCoordinator),
+    /// Nari Labs live, alone, beside [`UnusedDeepgram`].
+    Instant(ProviderCoordinator),
     /// The resident Local worker, bound when the Recording was admitted and
     /// loaded before it stops.
     Local(local::LocalRecording),
@@ -264,6 +373,8 @@ enum Backend {
 /// Local worker and a model.
 enum Route {
     Cloud(RecordingKeys),
+    /// The Nari Labs key.
+    Instant(Credential),
     Local(local::LocalRecording),
 }
 
@@ -308,6 +419,8 @@ impl Engine {
         let mut providers_started = None;
         let mut trigger = StartupTrigger::new(id, actions, &self.ended);
         let settings = self.settings();
+        let instant = settings.runs_instant();
+        self.instant.store(instant, Ordering::Relaxed);
         let route = match settings.mode.effective() {
             // Starts the worker unless it is loaded for this tier already.
             Mode::Local => match local::admit(&self.app) {
@@ -320,6 +433,11 @@ impl Engine {
                     return Captured::Done;
                 }
             },
+            Mode::Cloud if instant => tokio::select! {
+                biased;
+                () = trigger.until_end() => None,
+                result = load_instant_key() => Some(result.map(Route::Instant)),
+            },
             Mode::Cloud => tokio::select! {
                 biased;
                 () = trigger.until_end() => None,
@@ -330,10 +448,12 @@ impl Engine {
             Some(Some(route)) => route,
             Some(None) => {
                 tracing::info!(id, "Recording refused: keys missing");
-                let message = if local::cloud_until_downloaded(&self.app) {
-                    KEYS_MISSING_WHILE_DOWNLOADING
-                } else {
-                    KEYS_MISSING
+                let message = match (local::cloud_until_downloaded(&self.app), instant) {
+                    (true, true) => INSTANT_KEY_MISSING_WHILE_DOWNLOADING,
+                    (true, false) => KEYS_MISSING_WHILE_DOWNLOADING,
+                    // Instant was chosen but its Nari Labs key is gone.
+                    (false, true) => INSTANT_KEY_PROMPT,
+                    (false, false) => KEYS_MISSING,
                 };
                 self.emit_state(Phase::Error, Some(message.to_owned()));
                 crate::show_settings(&self.app);
@@ -360,6 +480,15 @@ impl Engine {
                         local::note_cloud_fallback(&self.app);
                         let streams = self.start_providers(id, &vocabulary, keys)?;
                         Backend::Cloud(ProviderCoordinator::start(
+                            PROVIDER_DEADLINE,
+                            ABORT_DEADLINE,
+                            streams,
+                        ))
+                    }
+                    Route::Instant(key) => {
+                        local::note_cloud_fallback(&self.app);
+                        let streams = self.start_instant(id, &vocabulary, key)?;
+                        Backend::Instant(ProviderCoordinator::start(
                             PROVIDER_DEADLINE,
                             ABORT_DEADLINE,
                             streams,
@@ -473,6 +602,9 @@ impl Engine {
         };
         match self.decide(providers, audio, vocabulary).await {
             Ok(text) => {
+                if self.instant.load(Ordering::Relaxed) {
+                    set_instant_failure(&self.app, None);
+                }
                 let text = apply_tone(&text, tone);
                 tracing::info!(id, chars = text.chars().count(), "Transcript ready");
                 // Stored first: "Last transcript" + Copy is the fallback
@@ -596,7 +728,7 @@ impl Engine {
                 continue;
             };
             // Local hears the whole Recording at stop; the capture keeps it.
-            let Backend::Cloud(providers) = providers else {
+            let (Backend::Cloud(providers) | Backend::Instant(providers)) = providers else {
                 continue;
             };
             let send = providers.stream_audio(chunk);
@@ -665,6 +797,29 @@ impl Engine {
         Ok(ProviderStreams { deepgram, groq })
     }
 
+    /// Starts Nari Labs alone with the boost words as its session prompt,
+    /// the glossary Groq gets on Accurate and Nari gets on Linux.
+    fn start_instant(
+        &self,
+        id: u64,
+        vocabulary: &[String],
+        key: Credential,
+    ) -> Result<ProviderStreams, BoundaryError> {
+        let host = InstantHost {
+            cleanup: self.host.cleanup.clone(),
+            narilabs: key,
+        };
+        let mut narilabs = NarilabsProvider::with_prompt_and_language(
+            host,
+            vocabulary::whisper_prompt(vocabulary),
+            LANGUAGE.to_owned(),
+        );
+        Ok(ProviderStreams {
+            deepgram: Box::new(UnusedDeepgram),
+            groq: narilabs.start(id)?,
+        })
+    }
+
     /// The Linux live decision path with local formatting and no cloud
     /// formatter: complete both providers, sanitize, validate, reconstruct
     /// when the validator asks for it, then format locally (see
@@ -678,6 +833,9 @@ impl Engine {
     ) -> Result<String, BoundaryError> {
         let providers = match providers {
             Backend::Cloud(providers) => providers,
+            Backend::Instant(providers) => {
+                return self.decide_instant(providers, audio, &vocabulary).await;
+            }
             Backend::Local(recording) => {
                 return self.decide_local(recording, audio, &vocabulary).await;
             }
@@ -698,6 +856,45 @@ impl Engine {
             }
         };
         Ok(format_locally(decision.transcript.0, &sources, &vocabulary))
+    }
+
+    /// The Linux single-provider path. Nari Labs reads its prompt back on
+    /// room noise, so a Recording without speech ends here first, by the
+    /// gate Local uses.
+    async fn decide_instant(
+        &self,
+        providers: ProviderCoordinator,
+        audio: voisu_core::CapturedAudio,
+        vocabulary: &[String],
+    ) -> Result<String, BoundaryError> {
+        if !local::has_speech(audio.pcm_s16le_mono_16khz()) {
+            if let Err(error) = providers.abort().await {
+                tracing::warn!(diagnostic = error.diagnostic(), "Instant abort failed");
+            }
+            return Err(BoundaryError::new(
+                BoundaryKind::SilentRecording,
+                "the speech check heard no speech",
+            ));
+        }
+        let completed = providers.complete_with_timings(audio).await?;
+        for failure in &completed.provider_failures {
+            if failure.provider != Provider::Deepgram {
+                tracing::warn!(?failure, "provider did not contribute");
+            }
+        }
+        let mut validator = MergeResultValidator::source_only();
+        validator.set_word_confidences(completed.word_confidences);
+        validator.set_user_vocabulary(vocabulary.to_vec());
+        validator.set_dictionary_terms(vocabulary.to_vec());
+        let sources = sanitize_source_transcripts(completed.sources);
+        let decision = match validator.prepare(sources.clone()).await? {
+            PreparedTranscriptDecision::Ready(decision) => decision,
+            PreparedTranscriptDecision::Reconstruct(attempt) => {
+                validator.reconstruct(attempt).await?
+            }
+        };
+        let text = apply_single_provider_fixes(&decision.transcript.0);
+        Ok(format_locally(text, &sources, vocabulary))
     }
 
     /// The Local path: a silent Recording ends here, as on Linux; anything
@@ -757,6 +954,14 @@ impl Engine {
     fn fail(&self, id: u64, error: &BoundaryError) {
         // Diagnostics never carry Transcript text or key material.
         tracing::warn!(id, kind = ?error.kind(), diagnostic = error.diagnostic(), "Recording failed");
+        if self.instant.load(Ordering::Relaxed)
+            && let Some(failure) = instant_failure_of(error)
+        {
+            tracing::info!(id, ?failure, "Instant failed at Nari Labs");
+            set_instant_failure(&self.app, Some(failure));
+            self.emit_state(Phase::Error, Some(failure.runtime_message().to_owned()));
+            return;
+        }
         match error.kind() {
             // Nothing worth reporting: an accidental or silent press.
             BoundaryKind::EmptyRecording
@@ -794,6 +999,13 @@ impl Engine {
             let _ = app.emit(AUDIO_LEVEL, AudioLevelPayload { level });
         })
     }
+}
+
+async fn load_instant_key() -> Option<Credential> {
+    tokio::task::spawn_blocking(|| CredentialManagerStore.load(Provider::Narilabs))
+        .await
+        .ok()?
+        .ok()
 }
 
 async fn load_recording_keys() -> Option<RecordingKeys> {
@@ -1015,7 +1227,7 @@ async fn while_busy<F: Future>(
 async fn abort(capture: Box<dyn ActiveCapture>, providers: Backend) {
     let providers = async {
         match providers {
-            Backend::Cloud(providers) => providers.abort().await,
+            Backend::Cloud(providers) | Backend::Instant(providers) => providers.abort().await,
             // The resident worker stays loaded for the next Recording.
             Backend::Local(_) => Ok(()),
         }
@@ -1032,6 +1244,102 @@ mod tests {
     use std::task::Poll;
 
     use super::*;
+
+    /// A Nari Labs stand-in that hears `text`, or fails as the real adapter
+    /// does: with its category's runtime message as the public error.
+    struct FakeNari(Result<&'static str, NarilabsFailure>);
+
+    impl ProviderStream for FakeNari {
+        fn provider(&self) -> Provider {
+            Provider::Narilabs
+        }
+
+        fn send_audio(&mut self, _chunk: AudioChunk) -> BoundaryFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn abort(self: Box<Self>) -> BoundaryFuture<'static, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn complete(&mut self, _audio: CapturedAudio) -> BoundaryFuture<'_, SourceTranscript> {
+            let result = self.0;
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                result
+                    .map(|text| SourceTranscript {
+                        provider: Provider::Narilabs,
+                        text: text.to_owned(),
+                    })
+                    .map_err(|failure| {
+                        BoundaryError::new(BoundaryKind::Provider, "fake Nari Labs failure")
+                            .with_public_message(failure.runtime_message())
+                    })
+            })
+        }
+    }
+
+    fn instant_streams(nari: FakeNari) -> ProviderStreams {
+        ProviderStreams {
+            deepgram: Box::new(UnusedDeepgram),
+            groq: Box::new(nari),
+        }
+    }
+
+    #[tokio::test]
+    async fn instant_takes_nari_alone() {
+        let coordinator = ProviderCoordinator::start(
+            PROVIDER_DEADLINE,
+            ABORT_DEADLINE,
+            instant_streams(FakeNari(Ok("send the report to Priya"))),
+        );
+        let completed = coordinator
+            .complete_with_timings(CapturedAudio::new(vec![0; 3200]))
+            .await
+            .unwrap();
+        // The unused slot is accounted for, never a Source Transcript.
+        assert_eq!(completed.sources.len(), 1);
+        assert_eq!(completed.sources[0].text, "send the report to Priya");
+    }
+
+    #[tokio::test]
+    async fn each_nari_failure_survives_the_coordinator_as_its_category() {
+        for failure in NarilabsFailure::ALL {
+            let coordinator = ProviderCoordinator::start(
+                PROVIDER_DEADLINE,
+                ABORT_DEADLINE,
+                instant_streams(FakeNari(Err(failure))),
+            );
+            let error = coordinator
+                .complete_with_timings(CapturedAudio::new(vec![0; 3200]))
+                .await
+                .expect_err("no source");
+            assert_eq!(error.public_message(), failure.runtime_message());
+            assert_eq!(instant_failure_of(&error), Some(failure), "{failure:?}");
+        }
+    }
+
+    #[test]
+    fn only_provider_failures_are_nari_failures_and_uncategorized_ones_are_unreachable() {
+        let deadline = BoundaryError::new(
+            BoundaryKind::Provider,
+            format!("{UNUSED_DEEPGRAM}; Provider Deadline elapsed"),
+        );
+        assert_eq!(
+            instant_failure_of(&deadline),
+            Some(NarilabsFailure::Unreachable)
+        );
+        let refused = NarilabsFailure::Rejected.runtime_message();
+        for kind in [
+            BoundaryKind::Capture,
+            BoundaryKind::SilentRecording,
+            BoundaryKind::Delivery,
+            BoundaryKind::SecretStorage,
+        ] {
+            let error = BoundaryError::new(kind, "not Nari Labs").with_public_message(refused);
+            assert_eq!(instant_failure_of(&error), None, "{kind:?}");
+        }
+    }
 
     #[test]
     fn a_recording_keeps_its_start_until_it_ends() {

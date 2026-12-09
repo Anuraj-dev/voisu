@@ -9,6 +9,16 @@ export const ui = $state({
   app: {
     groqSaved: false,
     deepgramSaved: false,
+    narilabsSaved: false,
+    // 'accurate' (Groq + Deepgram) | 'instant' (Nari Labs).
+    cloudModel: 'accurate',
+    // [{ id, label, subtitle }] and the key prompt, shared with Linux.
+    cloudModels: [],
+    instantKeyPrompt: '',
+    // { reason: 'rejected' | 'no_credits' | 'unreachable', message } while
+    // Instant runs and its last Recording failed at Nari Labs.
+    instantFailure: null,
+    instantFailureMessages: [],
     autostart: false,
     version: '',
     autoPaste: true,
@@ -68,6 +78,9 @@ export const ui = $state({
   wordsDraft: '',
   // The sidebar page: home | dictation | words | keys | general | whats-new
   page: 'home',
+  // What's new's "Try Instant" was pressed: Dictation opens the Instant key
+  // field once, then clears this.
+  instantPrompt: false,
   // Setup was left for Local mode (Windows), which needs no keys. Until
   // Local is chosen, this launch shows the pages anyway.
   skipSetup: false,
@@ -132,7 +145,18 @@ export async function installUpdate() {
 // The pending update's notes for this platform, or [] when it has none.
 export const pendingNotes = () => itemsFor(ui.app.updateNotes, ui.app.platform);
 
-export const keysReady = () => ui.app.groqSaved && ui.app.deepgramSaved;
+// The keys the chosen Cloud model dictates with are all saved.
+export const keysReady = () =>
+  ui.app.cloudModel === 'instant' ? ui.app.narilabsSaved : ui.app.groqSaved && ui.app.deepgramSaved;
+
+// "Try Instant" shows only where switching would change what dictation uses.
+export const offerInstant = () => ui.app.cloudModel !== 'instant' && ui.app.mode !== 'local';
+
+// What's new's "Try Instant": Dictation with the Instant key field open.
+export function tryInstant() {
+  ui.instantPrompt = true;
+  ui.page = 'dictation';
+}
 
 // Local mode dictates without the Cloud keys, so it skips Setup too.
 export const dictationReady = () => keysReady() || ui.app.mode === 'local';

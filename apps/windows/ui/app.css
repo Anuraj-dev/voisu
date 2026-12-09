@@ -257,6 +257,11 @@ textarea::placeholder {
   color: var(--surface);
 }
 
+.chip.pending {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
 .chip:disabled:not(.on) {
   color: var(--text-2);
 }

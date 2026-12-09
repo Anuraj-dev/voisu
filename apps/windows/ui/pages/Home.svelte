@@ -1,11 +1,33 @@
 <script>
-  import { ui, isMac } from '../state.svelte.js';
+  import { invoke } from '@tauri-apps/api/core';
+  import { ui, isMac, refresh } from '../state.svelte.js';
   import Permissions from '../Permissions.svelte';
   import ErrorLine from '../ErrorLine.svelte';
 
   let now = $state(Date.now());
   let copiedFor = $state(null);
   let error = $state('');
+  let switching = $state(false);
+  let switchError = $state('');
+
+  // Nothing falls back by itself: switching to Accurate is the user's call.
+  const instantFailure = $derived(ui.app.instantFailure);
+
+  async function switchToAccurate() {
+    if (switching) return;
+    switching = true;
+    switchError = '';
+    try {
+      ui.app.cloudModel = await invoke('set_cloud_model', { model: 'accurate', narilabsKey: null });
+      // The failure it answers is settled; the hero stops showing it.
+      if (ui.phase === 'error') ui.phase = 'idle';
+      await refresh();
+    } catch (e) {
+      switchError = e?.message ?? (typeof e === 'string' ? e : 'Could not switch to Accurate.');
+    } finally {
+      switching = false;
+    }
+  }
 
   const recording = $derived(ui.phase === 'recording' || ui.phase === 'handsFree');
   const copied = $derived(copiedFor !== null && copiedFor === ui.transcript);
@@ -48,19 +70,27 @@
       case 'processing':
         return { tone: 'processing', title: 'Working on your Transcript…', detail: '' };
       case 'error':
-        return { tone: 'failure', title: 'Last dictation failed', detail: ui.phaseMessage };
+        // An Instant failure has its own line below, with what to do, while
+        // Instant is in use; after that its advice is stale.
+        return {
+          tone: 'failure',
+          title: 'Last dictation failed',
+          detail: ui.app.instantFailureMessages.includes(ui.phaseMessage) ? '' : ui.phaseMessage,
+        };
       default:
         return { tone: 'ready', title: 'Ready to dictate', hint: 'ready' };
     }
   });
 
-  // Windows only: how Voisu transcribes, and for Local which tier on which
-  // device.
+  // How Voisu transcribes: the Cloud model, or on Windows the Local tier
+  // and device.
   const transcription = $derived.by(() => {
     const local = ui.app.local;
-    if (!local) return null;
+    // Just the model's label: "Cloud · Instant" was cut off in the tile.
+    const cloud = ui.app.cloudModels.find((m) => m.id === ui.app.cloudModel)?.label ?? 'Cloud';
+    if (!local) return { value: cloud };
     if (local.cloudUntilDownloaded) return { value: 'Cloud until the model finishes' };
-    if (ui.app.mode !== 'local') return { value: 'Cloud' };
+    if (ui.app.mode !== 'local') return { value: cloud };
     // The loaded tier and device once the worker is ready; until then what
     // it is loading.
     const ready = local.engine === 'ready' && local.engineTier;
@@ -74,7 +104,7 @@
   });
 
   const glance = $derived([
-    ...(transcription ? [{ label: 'Transcription', ...transcription }] : []),
+    { label: 'Transcription', ...transcription },
     { label: 'Delivery', value: ui.app.autoPaste ? 'Pastes automatically' : 'Copies to clipboard' },
     { label: 'Writing', value: ui.app.tone === 'informal' ? 'Informal' : 'Formal' },
   ]);
@@ -104,6 +134,21 @@
     <p class="muted">{hero.detail}</p>
   {/if}
 </section>
+
+<!-- Always in the page, so the failure is announced when it appears. -->
+<div class="instant-live" aria-live="polite">
+  {#if instantFailure}
+    <div class="instant-failure">
+      <p class="error"><span aria-hidden="true">✕</span> {instantFailure.message}</p>
+      {#if ui.app.groqSaved && ui.app.deepgramSaved}
+        <button type="button" class="pill" disabled={switching} onclick={switchToAccurate}>
+          {switching ? 'Switching…' : 'Switch to Accurate'}
+        </button>
+      {/if}
+    </div>
+    <ErrorLine message={switchError} />
+  {/if}
+</div>
 
 <Permissions />
 
@@ -183,6 +228,20 @@
     50% {
       opacity: 0.35;
     }
+  }
+  .instant-failure {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: -4px 0 14px;
+    padding: 9px 12px 9px 14px;
+    border: 1px solid color-mix(in srgb, var(--failure) 30%, var(--overlay-2));
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--failure) 6%, var(--overlay-1));
+  }
+  .instant-failure + :global(.error) {
+    margin: -6px 2px 14px;
   }
   .hero + :global(.permissions) {
     margin-bottom: 14px;

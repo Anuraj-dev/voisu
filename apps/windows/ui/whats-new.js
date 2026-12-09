@@ -7,6 +7,10 @@ export const KINDS = [
   { id: 'fixed', name: 'Fixed' },
 ];
 
+// Buttons an item may carry, by its `action`. The components map each to
+// what it does.
+export const ACTIONS = ['try-instant'];
+
 // Numeric x.y.z comparison: '0.10.0' is newer than '0.9.0'. A leading v and
 // any pre-release or build suffix are ignored; a missing part counts as 0.
 export function compareVersions(a, b) {

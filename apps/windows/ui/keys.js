@@ -1,10 +1,14 @@
 // Pieces the setup screen and Settings → API keys share.
 import { invoke } from '@tauri-apps/api/core';
 
+// Accurate's two keys, in the order Setup asks for them.
 export const PROVIDERS = [
   { id: 'groq', name: 'Groq' },
   { id: 'deepgram', name: 'Deepgram' },
 ];
+
+// Instant's one key.
+export const NARILABS = { id: 'narilabs', name: 'Nari Labs' };
 
 export const GLYPH = { valid: '✓', invalid: '✕', missing: '✕', kept: '•' };
 
