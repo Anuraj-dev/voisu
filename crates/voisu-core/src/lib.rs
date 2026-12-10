@@ -563,8 +563,9 @@ pub struct DaemonReadiness {
     /// Defaulted so older daemons without this field still deserialize.
     #[serde(default)]
     pub paste_backend: PasteBackend,
-    /// The verified Hyprland paste shortcut Paste Delivery presses, shown by
-    /// doctor. Absent from older daemons and whenever no shortcut is pressed.
+    /// The Hyprland paste path Paste Delivery uses, shown by doctor: the
+    /// user's verified shortcut, "Omarchy Universal paste (...)", or the
+    /// standard Ctrl+V fallback. Absent from older daemons and whenever no shortcut is pressed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paste_shortcut: Option<String>,
     /// The first clipboard writer available in the daemon's PATH, if any.

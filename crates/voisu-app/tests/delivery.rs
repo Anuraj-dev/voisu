@@ -805,6 +805,117 @@ async fn hyprland_omarchy_universal_emits_the_terminal_chord_from_the_verified_a
     );
 }
 
+async fn standard_paste_events(window_json: &str, fail_on: Option<&'static str>) -> Vec<String> {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let action = VerifiedPasteAction::standard_chords();
+    let mut delivery = hyprland_delivery(
+        Arc::clone(&events),
+        action.clone(),
+        Box::new(ScriptedWindow(Ok(window_json.as_bytes().to_vec()))),
+        Some(action),
+        fail_on,
+    );
+    delivery.deliver(Transcript("t".to_owned())).await.unwrap();
+    events.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn hyprland_standard_paste_uses_ctrl_shift_v_in_a_terminal_by_tag_or_class() {
+    let terminal_chord = [
+        "clipboard:t",
+        "send_key_state:CTRL + SHIFT:V:down",
+        "send_key_state:CTRL + SHIFT:V:up",
+    ];
+    for window in [
+        r#"{"address":"0x1","class":"org.example.Plain","tags":["terminal*"]}"#,
+        r#"{"address":"0x1","class":"kitty","tags":[]}"#,
+        r#"{"address":"0x1","class":"Alacritty"}"#,
+        r#"{"address":"0x1","class":"","initialClass":"com.mitchellh.ghostty"}"#,
+    ] {
+        assert_eq!(
+            standard_paste_events(window, None).await,
+            terminal_chord,
+            "{window}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn hyprland_standard_paste_uses_ctrl_v_outside_terminals() {
+    for window in [
+        r#"{"address":"0x1","class":"firefox","initialClass":"firefox","tags":[]}"#,
+        r#"{"address":"0x1","class":"code"}"#,
+        r#"{"address":"0x1"}"#,
+    ] {
+        assert_eq!(
+            standard_paste_events(window, None).await,
+            [
+                "clipboard:t",
+                "send_key_state:CTRL:V:down",
+                "send_key_state:CTRL:V:up"
+            ],
+            "{window}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn hyprland_standard_paste_releases_the_key_even_when_key_up_fails_once() {
+    // The PendingUp guard retries the key-up so no chord is left held.
+    let events = standard_paste_events(r#"{"address":"0x1","class":"firefox"}"#, Some("up")).await;
+    assert_eq!(
+        events,
+        [
+            "clipboard:t",
+            "send_key_state:CTRL:V:down",
+            "send_key_state:CTRL:V:up",
+            "send_key_state:CTRL:V:up",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn hyprland_standard_paste_without_a_focused_window_keeps_the_clipboard() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let action = VerifiedPasteAction::standard_chords();
+    let mut delivery = hyprland_delivery(
+        Arc::clone(&events),
+        action.clone(),
+        Box::new(ScriptedWindow(Ok(br#"{"address":"0x0"}"#.to_vec()))),
+        Some(action),
+        None,
+    );
+    let outcome = delivery.deliver(Transcript("t".to_owned())).await.unwrap();
+    assert_eq!(outcome.method, DeliveryMethod::ClipboardFallback);
+    assert_eq!(events.lock().unwrap().as_slice(), ["clipboard:t"]);
+}
+
+#[tokio::test]
+async fn hyprland_omarchy_universal_ignores_the_window_class_of_an_untagged_terminal() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let action = omarchy_paste_action();
+    let mut delivery = hyprland_delivery(
+        Arc::clone(&events),
+        action.clone(),
+        Box::new(ScriptedWindow(Ok(
+            br#"{"address":"0x123","class":"konsole","initialClass":"konsole","tags":[]}"#.to_vec(),
+        ))),
+        Some(action),
+        None,
+    );
+
+    delivery.deliver(Transcript("t".to_owned())).await.unwrap();
+
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        [
+            "clipboard:t",
+            "send_key_state:CTRL:V:down",
+            "send_key_state:CTRL:V:up",
+        ]
+    );
+}
+
 #[tokio::test]
 async fn hyprland_omarchy_universal_emits_ctrl_v_for_a_non_terminal_window() {
     let events = Arc::new(Mutex::new(Vec::new()));

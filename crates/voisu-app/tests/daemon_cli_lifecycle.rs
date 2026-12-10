@@ -3719,13 +3719,13 @@ fn doctor_reports_hyprland_paste_backend_when_action_is_verified() {
         "{output}"
     );
     assert!(
-        output.contains("Voisu presses your Hyprland paste shortcut after copying"),
+        output.contains("Voisu presses a paste shortcut in Hyprland after copying"),
         "{output}"
     );
 }
 
 #[test]
-fn doctor_says_how_to_fix_hyprland_paste_without_a_shortcut() {
+fn doctor_says_how_to_fix_hyprland_paste_without_a_readable_config() {
     let config_home = TempDir::new().unwrap();
     let voisu_config = config_home.path().join("voisu");
     fs::create_dir_all(&voisu_config).unwrap();
@@ -3734,8 +3734,6 @@ fn doctor_says_how_to_fix_hyprland_paste_without_a_shortcut() {
         "deepgram_enabled = false\ndelivery_mode = \"paste\"\n",
     )
     .unwrap();
-    fs::create_dir_all(config_home.path().join("hypr")).unwrap();
-    fs::write(config_home.path().join("hypr/hyprland.lua"), "").unwrap();
     let commands = TempDir::new().unwrap();
     write_fake_command(commands.path(), "hyprctl", "printf '[]'\n");
     write_fake_command(commands.path(), "wl-copy", "cat >/dev/null\n");
@@ -3808,6 +3806,77 @@ fn doctor_says_how_to_fix_hyprland_paste_without_a_shortcut() {
         output.contains(
             "    (add a paste shortcut to your Hyprland config, or run voisu delivery copy)\n"
         ),
+        "{output}"
+    );
+}
+
+#[test]
+fn doctor_names_the_standard_paste_when_the_hyprland_config_has_no_paste_bind() {
+    let config_home = TempDir::new().unwrap();
+    let voisu_config = config_home.path().join("voisu");
+    fs::create_dir_all(&voisu_config).unwrap();
+    fs::write(
+        voisu_config.join("config.toml"),
+        "deepgram_enabled = false\ndelivery_mode = \"paste\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(config_home.path().join("hypr")).unwrap();
+    fs::write(config_home.path().join("hypr/hyprland.lua"), "").unwrap();
+    let commands = TempDir::new().unwrap();
+    write_fake_command(commands.path(), "hyprctl", "printf '[]'\n");
+    write_fake_command(commands.path(), "wl-copy", "cat >/dev/null\n");
+    write_fake_command(commands.path(), "wl-paste", "exit 0\n");
+    let path = format!(
+        "{}:{}",
+        commands.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let runtime = TempDir::new().unwrap();
+    let _daemon = Daemon::start_production_with_env(
+        runtime.path(),
+        &[
+            ("PATH", &path),
+            ("XDG_CONFIG_HOME", config_home.path().to_str().unwrap()),
+            ("XDG_SESSION_TYPE", "wayland"),
+            ("WAYLAND_DISPLAY", "wayland-8"),
+            ("HYPRLAND_INSTANCE_SIGNATURE", "hyprland-test"),
+            ("VOISU_DISABLE_SHORTCUTS", "1"),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/voisu-no-portal"),
+        ],
+    );
+
+    let status = ipc_request(
+        runtime.path(),
+        &format!(r#"{{"version":{PROTOCOL_VERSION},"command":"status"}}"#),
+    );
+    assert_eq!(status["readiness"]["paste_backend"], "hyprland");
+    assert_eq!(status["readiness"]["paste_action"], "verified");
+    assert_eq!(
+        status["readiness"]["paste_shortcut"],
+        "standard Ctrl+V (Ctrl+Shift+V in terminals)"
+    );
+
+    let doctor = voisu_isolated(
+        runtime.path(),
+        config_home.path(),
+        &["doctor"],
+        &[
+            ("XDG_SESSION_TYPE", "wayland"),
+            ("WAYLAND_DISPLAY", "wayland-8"),
+            ("HYPRLAND_INSTANCE_SIGNATURE", "hyprland-test"),
+            ("VOISU_TEST_READINESS", "pass"),
+            ("VOISU_TEST_OVERLAY_READINESS", "ready"),
+            ("VOISU_TEST_SKIP_DOCTOR_KEYS", "1"),
+        ],
+    );
+    let output = stdout(&doctor);
+    assert_eq!(doctor.status.code(), Some(0), "{output}");
+    assert!(
+        output.contains(&doctor_line(
+            "Delivery",
+            "paste · standard Ctrl+V (Ctrl+Shift+V in terminals)",
+            "PASS"
+        )),
         "{output}"
     );
 }

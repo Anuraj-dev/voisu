@@ -298,7 +298,7 @@ fn legacy_clipboard_had_paste_shortcut() -> bool {
     static PASTES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *PASTES.get_or_init(|| {
         crate::hyprland_bindings::hyprland_press_path_available()
-            && crate::hyprland_bindings::discover_live_paste_action().is_some()
+            && crate::hyprland_bindings::discover_live_bound_paste_action().is_some()
     })
 }
 

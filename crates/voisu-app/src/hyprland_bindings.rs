@@ -36,6 +36,13 @@ pub enum PasteBehavior {
     /// A literal `o.bind` dispatcher selected by the user. The command remains
     /// owned by Hyprland; Voisu only emits the verified binding key.
     Simple,
+    /// No paste bind exists in the user's config (non-Omarchy setups such as
+    /// end-4 dots-hyprland), so Voisu presses the standard chords itself:
+    /// `terminal` when the focused window is a terminal, else `normal`.
+    StandardChords {
+        normal: PasteShortcut,
+        terminal: PasteShortcut,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -56,9 +63,45 @@ pub enum PasteBindKind {
     Lua { command: String },
     /// An `exec` bind; its identity is the command itself.
     Exec,
+    /// No bind: the [`PasteBehavior::StandardChords`] fallback. Nothing in the
+    /// user's config can change under it, so its identity is a constant.
+    Generic,
 }
 
+const GENERIC_PASTE_IDENTITY: &str = "voisu:standard-paste";
+
 impl VerifiedPasteAction {
+    /// The fallback Paste Action used on a Hyprland Lua session whose config
+    /// has no paste bind: Ctrl+V, or Ctrl+Shift+V in a terminal.
+    pub fn standard_chords() -> Self {
+        let chord = |binding: &str| PasteShortcut {
+            binding: binding.to_owned(),
+        };
+        Self {
+            shortcut: chord("CTRL + V"),
+            description: "Standard paste".to_owned(),
+            live_binding_identity: GENERIC_PASTE_IDENTITY.to_owned(),
+            behavior: PasteBehavior::StandardChords {
+                normal: chord("CTRL + V"),
+                terminal: chord("CTRL + SHIFT + V"),
+            },
+            kind: PasteBindKind::Generic,
+        }
+    }
+
+    /// Which paste path is active, for setup, doctor and the daemon log.
+    pub fn path_label(&self) -> String {
+        match &self.behavior {
+            PasteBehavior::OmarchyUniversal { .. } => {
+                format!("Omarchy Universal paste ({})", self.shortcut.binding)
+            }
+            PasteBehavior::Simple => self.shortcut.binding.clone(),
+            PasteBehavior::StandardChords { .. } => {
+                "standard Ctrl+V (Ctrl+Shift+V in terminals)".to_owned()
+            }
+        }
+    }
+
     /// Whether `live` is still the same paste bind. A Lua callback's
     /// identity is the id Hyprland gives it (`"94"`, or on 0.57
     /// `"function: 0x…#94"`), and every config reload renumbers it, so for two
@@ -1052,7 +1095,30 @@ pub fn hyprland_press_path_available() -> bool {
 /// Production discovery for the daemon. A missing or unreadable source is a
 /// safe clipboard-only result; setup/diagnostic callers that need the exact
 /// failure should use [`discover_paste_action_from_sources`] directly.
+///
+/// When discovery succeeds but finds no paste bind, the result is the
+/// standard-chords fallback, so every Hyprland Lua session can paste. Callers
+/// that need to know whether the user's config binds paste use
+/// [`discover_live_bound_paste_action`].
 pub fn discover_live_paste_action() -> Option<VerifiedPasteAction> {
+    standard_chords_when_unbound(discover_live_paste_discovery()?)
+}
+
+/// A bind found in the user's config always wins (Omarchy's Universal paste,
+/// or a Simple bind); only when discovery ran and found none does paste fall
+/// back to the standard chords.
+fn standard_chords_when_unbound(found: Option<VerifiedPasteAction>) -> Option<VerifiedPasteAction> {
+    Some(found.unwrap_or_else(VerifiedPasteAction::standard_chords))
+}
+
+/// Like [`discover_live_paste_action`] but without the fallback: only a paste
+/// bind found in the user's config.
+pub fn discover_live_bound_paste_action() -> Option<VerifiedPasteAction> {
+    discover_live_paste_discovery().flatten()
+}
+
+/// `None`: discovery could not run. `Some(None)`: it ran and found no bind.
+fn discover_live_paste_discovery() -> Option<Option<VerifiedPasteAction>> {
     std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
     let config_root = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -1064,9 +1130,7 @@ pub fn discover_live_paste_action() -> Option<VerifiedPasteAction> {
     let root = config_root.join("hypr/hyprland.lua");
     let files = LocalBindingFileSystem;
     let mut hyprland = LiveHyprlandController;
-    discover_paste_action_from_sources(&root, &files, &mut hyprland)
-        .ok()
-        .flatten()
+    discover_paste_action_from_sources(&root, &files, &mut hyprland).ok()
 }
 
 fn omarchy_clipboard_source_candidates(root: &Path) -> Vec<PathBuf> {
@@ -5494,5 +5558,51 @@ o.bind("CTRL + SHIFT + P", "Paste transcript", my_paste)
         assert_eq!(sanitized_send_key_tokens("CTRL + code:66"), None);
         assert_eq!(sanitized_send_key_tokens("CAPS + V"), None);
         assert_eq!(sanitized_send_key_tokens(""), None);
+    }
+    #[test]
+    fn an_unbound_hyprland_lua_session_falls_back_to_the_standard_chords() {
+        let root = PathBuf::from("/hypr/hyprland.lua");
+        let files = MemoryFiles::from_files(&[(root.to_str().unwrap(), "-- no paste bind\n")]);
+        let mut hyprland = FakeLiveHyprland {
+            bindings: serde_json::json!([]),
+        };
+        let found = discover_paste_action_from_sources(&root, &files, &mut hyprland)
+            .expect("discovery should run");
+        assert!(found.is_none());
+
+        let action = standard_chords_when_unbound(found).expect("fallback paste action");
+        assert_eq!(action, VerifiedPasteAction::standard_chords());
+        assert_eq!(
+            action.behavior,
+            PasteBehavior::StandardChords {
+                normal: PasteShortcut {
+                    binding: "CTRL + V".to_owned()
+                },
+                terminal: PasteShortcut {
+                    binding: "CTRL + SHIFT + V".to_owned()
+                },
+            }
+        );
+        assert_eq!(
+            action.path_label(),
+            "standard Ctrl+V (Ctrl+Shift+V in terminals)"
+        );
+        // Not a Lua bind: its identity is constant, so live revalidation
+        // against a freshly built fallback accepts it.
+        assert!(action.is_same_binding(&VerifiedPasteAction::standard_chords()));
+    }
+
+    #[test]
+    fn a_discovered_omarchy_bind_wins_over_the_standard_chords() {
+        let action = discover_paste_action(&[OMARCHY_PASTE_SOURCE], &universal_paste_live("", 0))
+            .expect("omarchy paste action");
+        let chosen = standard_chords_when_unbound(Some(action.clone())).unwrap();
+        assert_eq!(chosen, action);
+        assert!(matches!(
+            chosen.behavior,
+            PasteBehavior::OmarchyUniversal { .. }
+        ));
+        assert!(chosen.path_label().starts_with("Omarchy Universal paste ("));
+        assert!(!chosen.is_same_binding(&VerifiedPasteAction::standard_chords()));
     }
 }

@@ -411,7 +411,63 @@ fn send_key_state_lua(mods: &str, key: &str, down: bool) -> String {
     )
 }
 
-fn classify_hyprland_active_window(payload: &[u8]) -> Result<bool, BoundaryError> {
+/// Window classes (lowercase) of common terminal emulators. Omarchy tags its
+/// terminals `terminal`; other Hyprland setups do not, so the class (or the
+/// class the window started with) is matched too. Terminals paste with
+/// Ctrl+Shift+V because Ctrl+V is a control character there.
+const TERMINAL_WINDOW_CLASSES: &[&str] = &[
+    "alacritty",
+    "blackbox",
+    "com.gexperts.tilix",
+    "com.mitchellh.ghostty",
+    "com.raggesilver.blackbox",
+    "contour",
+    "cool-retro-term",
+    "dev.warp.warp",
+    "foot",
+    "footclient",
+    "org.codeberg.dnkl.foot",
+    "ghostty",
+    "kgx",
+    "kitty",
+    "konsole",
+    "lxterminal",
+    "org.gnome.console",
+    "org.gnome.ptyxis",
+    "org.gnome.terminal",
+    "org.kde.konsole",
+    "org.wezfurlong.wezterm",
+    "ptyxis",
+    "qterminal",
+    "rio",
+    "sakura",
+    "st",
+    "st-256color",
+    "terminator",
+    "termite",
+    "tilix",
+    "urxvt",
+    "wave",
+    "warp",
+    "wezterm",
+    "xfce4-terminal",
+    "xterm",
+    "gnome-terminal-server",
+];
+
+fn is_terminal_window_class(class: &str) -> bool {
+    let class = class.trim().to_ascii_lowercase();
+    TERMINAL_WINDOW_CLASSES.contains(&class.as_str())
+}
+
+/// Whether the focused window is a terminal. The Omarchy `terminal` tag always
+/// counts. `match_classes` also accepts a known terminal `class` or
+/// `initialClass`; only the standard-chords fallback sets it, so Omarchy's
+/// Universal paste keeps exactly the tag-only choice Omarchy itself makes.
+fn classify_hyprland_active_window(
+    payload: &[u8],
+    match_classes: bool,
+) -> Result<bool, BoundaryError> {
     let window: serde_json::Value = serde_json::from_slice(payload).map_err(|_| {
         BoundaryError::new(
             BoundaryKind::Delivery,
@@ -428,7 +484,7 @@ fn classify_hyprland_active_window(payload: &[u8]) -> Result<bool, BoundaryError
             "no focused window",
         ));
     }
-    let terminal = window
+    let tagged = window
         .get("tags")
         .and_then(serde_json::Value::as_array)
         .is_some_and(|tags| {
@@ -436,7 +492,14 @@ fn classify_hyprland_active_window(payload: &[u8]) -> Result<bool, BoundaryError
                 .filter_map(serde_json::Value::as_str)
                 .any(|tag| tag.strip_suffix('*').unwrap_or(tag) == "terminal")
         });
-    Ok(terminal)
+    let by_class = match_classes
+        && ["class", "initialClass"].iter().any(|field| {
+            window
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(is_terminal_window_class)
+        });
+    Ok(tagged || by_class)
 }
 
 pub struct HyprlandPasteAction {
@@ -600,7 +663,15 @@ impl PasteBoundary for HyprlandPasteAction {
                 }
                 crate::hyprland_bindings::PasteBehavior::OmarchyUniversal { normal, terminal } => {
                     let json = self.active_window_json().await?;
-                    if classify_hyprland_active_window(&json)? {
+                    if classify_hyprland_active_window(&json, false)? {
+                        terminal.binding.clone()
+                    } else {
+                        normal.binding.clone()
+                    }
+                }
+                crate::hyprland_bindings::PasteBehavior::StandardChords { normal, terminal } => {
+                    let json = self.active_window_json().await?;
+                    if classify_hyprland_active_window(&json, true)? {
                         terminal.binding.clone()
                     } else {
                         normal.binding.clone()
@@ -1259,5 +1330,70 @@ mod hyprland_paste_lua_tests {
             skeleton(&ctrl_down, "CTRL", "V", "down"),
             r#"hl.dispatch(hl.dsp.send_key_state({ mods = "", key = "", state = "" }))"#
         );
+    }
+}
+
+#[cfg(test)]
+mod terminal_classification_tests {
+    use super::classify_hyprland_active_window;
+
+    fn is_terminal(json: &str) -> bool {
+        classify_hyprland_active_window(json.as_bytes(), true).unwrap()
+    }
+
+    #[test]
+    fn terminal_is_the_omarchy_tag_or_a_known_class_or_initial_class() {
+        assert!(is_terminal(r#"{"address":"0x1","tags":["terminal*"]}"#));
+        assert!(is_terminal(r#"{"address":"0x1","tags":["terminal"]}"#));
+        assert!(is_terminal(r#"{"address":"0x1","class":"kitty"}"#));
+        assert!(is_terminal(r#"{"address":"0x1","class":"KITTY"}"#));
+        assert!(is_terminal(
+            r#"{"address":"0x1","class":"org.wezfurlong.wezterm"}"#
+        ));
+        assert!(is_terminal(
+            r#"{"address":"0x1","class":"","initialClass":"foot"}"#
+        ));
+        // The class it started with still counts after a title/class change.
+        assert!(is_terminal(
+            r#"{"address":"0x1","class":"renamed","initialClass":"Alacritty"}"#
+        ));
+    }
+
+    #[test]
+    fn unknown_windows_are_not_terminals() {
+        assert!(!is_terminal(
+            r#"{"address":"0x1","class":"firefox","tags":[]}"#
+        ));
+        assert!(!is_terminal(
+            r#"{"address":"0x1","class":"steam","tags":["default-opacity*"]}"#
+        ));
+        // Whole-class match only: a substring must not make an editor a terminal.
+        assert!(!is_terminal(
+            r#"{"address":"0x1","class":"stuff-terminal-editor"}"#
+        ));
+        assert!(!is_terminal(r#"{"address":"0x1"}"#));
+    }
+
+    #[test]
+    fn no_focused_window_is_an_error() {
+        assert!(classify_hyprland_active_window(br#"{"address":"0x0"}"#, true).is_err());
+        assert!(classify_hyprland_active_window(br#"{"address":""}"#, true).is_err());
+        assert!(classify_hyprland_active_window(b"nope", true).is_err());
+    }
+
+    #[test]
+    fn omarchy_classification_is_tag_only() {
+        let konsole = br#"{"address":"0x1","class":"konsole","initialClass":"konsole"}"#;
+        assert!(!classify_hyprland_active_window(konsole, false).unwrap());
+        assert!(classify_hyprland_active_window(konsole, true).unwrap());
+        let tagged = br#"{"address":"0x1","class":"konsole","tags":["terminal*"]}"#;
+        assert!(classify_hyprland_active_window(tagged, false).unwrap());
+    }
+
+    #[test]
+    fn foot_flatpak_style_class_is_a_terminal() {
+        assert!(is_terminal(
+            r#"{"address":"0x1","class":"org.codeberg.dnkl.foot"}"#
+        ));
     }
 }

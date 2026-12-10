@@ -3411,8 +3411,9 @@ fn build_delivery_adapter(
         DeliveryMode::Paste if voisu_app::hyprland_bindings::hyprland_press_path_available() => {
             match voisu_app::hyprland_bindings::discover_live_paste_action() {
                 Some(action) => {
-                    eprintln!("Paste shortcut: {}", action.description);
-                    let shortcut = Some(action.shortcut.binding.clone());
+                    let path = action.path_label();
+                    eprintln!("Paste: {path}");
+                    let shortcut = Some(path);
                     (
                         Box::new(PortalClipboardDelivery::with_hyprland_paste(action)),
                         PasteReadiness {
