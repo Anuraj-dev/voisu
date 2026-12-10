@@ -1,5 +1,5 @@
 Name:           voisu
-Version:        1.7.0
+Version:        1.8.0
 %{!?voisu_commit:%global voisu_commit unknown}
 # Release is computed by the build scripts and baked in as %%global voisu_release
 # (see packaging/rpm-lib.sh for the unified policy). ONE spec, all channels:
@@ -206,6 +206,11 @@ install -D -m 0644 packaging/icons/voisu.svg %{buildroot}%{_datadir}/icons/hicol
 %{_userunitdir}/voisu-overlay.service
 
 %changelog
+* Thu Dec 10 2026 Voisu maintainers <voisu@example.invalid> - 1.8.0-1
+- fix(overlay): keep user gtk.css from painting a box behind the pill (#378)
+- feat(delivery): paste with Ctrl+V / Ctrl+Shift+V on Hyprland without a paste bind (#377)
+- fix(setup): install the Hyprland Trigger Key on any Lua config, not just Omarchy (#376)
+
 * Wed Dec 09 2026 Voisu maintainers <voisu@example.invalid> - 1.7.0-1
 - feat(tui): offer the Instant cloud model in setup and the TUI (#372)
 - feat(desktop): add the Instant cloud model (Nari Labs) to the Windows app (#373)
