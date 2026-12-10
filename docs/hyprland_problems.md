@@ -97,10 +97,10 @@ Hyprland does not provide the Global Shortcuts flow Voisu currently expects. Ret
 - When Caps Lock is accepted, disable lock-toggle on that key with a marked `kb_options` change (`caps:none,shift:both_capslock_cancel`) and skip that rewrite for Right Alt.
 - Verify the installed binding through Hyprland after configuration reload.
 
-Omarchy example for Caps Lock:
+Managed bind for Caps Lock (plain Hyprland Lua, so it loads with or without Omarchy; Omarchy's `o.bind` wraps the same call):
 
 ```lua
-o.bind("code:66", "Voisu dictation", "voisu toggle")
+hl.bind("code:66", hl.dsp.exec_cmd("voisu toggle"), { description = "Voisu dictation" })
 ```
 
 ### P1: the default Delivery mode is unsupported
