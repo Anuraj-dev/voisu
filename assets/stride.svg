@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 500" fill="#f7faf8" stroke="#17191d" stroke-linejoin="round" stroke-linecap="round" stroke-width="4.5">
+  <title>A smiling orange microphone strides along with a page of dictation flying behind it</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .sparks { fill: #f7faf8; }
+      .limbs, .motion { stroke: #f7faf8; }
+      .shadow { fill: #0b0d10; }
+    }
+  </style>
+  <defs>
+    <pattern id="dots" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(28)">
+      <circle cx="2" cy="2" r="1.05" fill="#17191d" stroke="none"/>
+    </pattern>
+    <path id="glint" d="M0-25Q2-3 17 0Q2 2 0 25Q-2 3-17 0Q-3-2 0-25Z"/>
+    <g id="shoe">
+      <path fill="#17191d" d="M-88 3Q-82-31-32-22L-16-40Q-11-46-4-39Q8-30 24-34Q32-36 33-26L39 4Z"/>
+      <path d="M-88 4C-92-17-72-32-43-26Q-29-23-22 4Z"/>
+      <path d="M-82-3Q-77-19-54-20" fill="none" stroke-width="2.6"/>
+      <path d="M-31-24L-20-17M-24-31L-12-23M-16-37L-4-30" stroke="#f7faf8" stroke-width="5"/>
+      <path d="M-88-1C-63 6-9 3 36-2Q42-2 42 6L41 13C17 18-61 23-87 11Q-95 7-88-1Z"/>
+      <path d="M-88 6Q-66 16 40 6" stroke-width="2.3" fill="none"/>
+      <circle cx="16" cy="-16" r="10" fill="#65d6a0" stroke="none"/>
+      <path d="M16-23L18-18L23-17L19-14L20-9L16-12L11-9L12-14L9-17L14-18Z" stroke="none"/>
+    </g>
+  </defs>
+
+  <!-- Ink marks, sound and the trailing sheet -->
+  <g class="sparks" fill="#17191d" stroke="none">
+    <ellipse class="shadow" cx="291" cy="463" rx="177" ry="11"/>
+    <use href="#glint" transform="translate(70 283)"/>
+    <use href="#glint" transform="translate(399 42) scale(.76)"/>
+    <use href="#glint" transform="translate(509 358) scale(.86)"/>
+    <use href="#glint" transform="translate(532 332) scale(.4)"/>
+  </g>
+  <g class="motion" stroke-width="3.3" fill="none">
+    <path d="M84 315L55 317M42 317H36M514 241l44-8M529 250l13-2M400 365l41-2M423 374l36-2M218 431h42M247 440h26"/>
+    <path d="M207 78l-27-31M220 64l-6-20M193 90l-15-6" stroke-width="5"/>
+  </g>
+  <g transform="translate(14 -28)" stroke="#65d6a0" stroke-width="7">
+    <path d="M44 119v7M56 108v29M68 94v56M80 110v24M92 101v42M104 113v18M116 118v8"/>
+  </g>
+  <g transform="rotate(12 495 141)" stroke-width="3.6">
+    <path d="M431 87C466 75 500 90 556 70C560 128 557 180 530 210C493 224 461 209 412 222C437 185 442 113 431 87Z"/>
+    <path d="M530 210Q539 201 543 190L525 194Z" fill="#17191d"/>
+    <path d="M510 213Q529 204 532 182L543 190Q542 201 530 210Z"/>
+    <path d="M455 111Q491 110 535 99M455 129Q493 128 527 119M453 148Q493 146 529 137M451 167L494 163" fill="none"/>
+    <path d="M448 190Q465 174 461 183T475 181Q474 191 491 181" fill="none" stroke="#65d6a0"/>
+  </g>
+
+  <!-- Stride -->
+  <path class="limbs" d="M263 299Q253 366 172 398M314 308Q321 374 399 398" stroke-width="25" fill="none"/>
+  <g transform="translate(167 413) rotate(28)">
+    <path d="M-10-33L-6-57Q17-50 30-60L25-26Z"/>
+    <path d="M-4-45Q16-41 29-49" stroke="#65d6a0"/>
+    <use href="#shoe"/>
+  </g>
+  <g transform="translate(404 412) rotate(-29)">
+    <path d="M-9-28L-14-53Q5-46 26-58L28-31Z"/>
+    <path d="M-12-46Q5-39 26-50" stroke="#65d6a0"/>
+    <use href="#shoe"/>
+  </g>
+
+  <!-- Arms and gloves -->
+  <path class="limbs" d="M230 226Q135 330 115 214M379 229Q464 201 474 279" fill="none" stroke-width="21"/>
+  <g transform="rotate(-14 111 220)">
+    <path d="M98 220Q82 212 77 193L66 165C62 153 76 148 81 159L89 176L82 148C79 135 95 132 98 145L104 171L103 141C103 128 120 128 120 141L120 171L125 148C128 136 143 140 141 152L136 182L146 172C156 162 167 174 158 185L140 208Q135 215 126 220Z"/>
+    <path d="M136 182Q117 186 117 203M93 187Q100 183 107 185" fill="none" stroke-width="3.4"/>
+    <path d="M91 217Q111 222 131 212Q140 210 141 220Q145 232 104 234Q86 234 91 217Z"/>
+  </g>
+  <g transform="rotate(8 475 277)">
+    <path d="M454 279C430 288 435 314 451 315Q451 326 466 324Q472 331 483 324Q501 324 509 300Q514 277 491 274Z"/>
+    <path d="M451 315Q450 310 456 305M466 324Q463 317 470 312M483 324Q479 317 485 314M453 290Q467 287 473 294Q480 306 458 304" fill="none" stroke-width="3.5"/>
+    <path d="M450 274Q450 263 490 262Q500 262 500 274Q501 281 491 280Q474 278 458 284Q450 286 450 274Z"/>
+  </g>
+
+  <!-- Microphone shell and pivot -->
+  <g transform="rotate(12 298 194)">
+    <path class="limbs" d="M190 202V224A106 106 0 0 0 402 224V190" stroke-width="17" fill="none"/>
+    <rect x="206" y="62" width="184" height="244" rx="91" fill="#65d6a0" stroke-width="5.5"/>
+    <path d="M309 65C412 95 381 306 276 302C328 320 390 279 390 213V154Q388 77 309 65" fill="url(#dots)" stroke="none"/>
+    <path d="M313 68C399 96 378 289 283 303" fill="none" stroke-width="3"/>
+    <path d="M218 139Q223 101 256 86" fill="none" stroke="#f7faf8" stroke-width="5"/>
+    <g fill="none" stroke-width="10">
+      <path d="M263 86Q288 79 310 85M248 104Q288 95 327 103M240 124Q285 114 337 122"/>
+      <path d="M250 263Q287 270 323 261M264 281Q283 285 306 279" stroke-width="8"/>
+    </g>
+    <circle cx="389" cy="199" r="20"/>
+    <circle cx="389" cy="199" r="10" fill="#65d6a0"/>
+    <path d="M383 205l12-12" stroke-width="3"/>
+
+    <!-- Expression -->
+    <g fill="#17191d" stroke="none">
+      <path d="M229 147Q236 131 250 139Q253 143 246 143Q237 144 229 151Z"/>
+      <path d="M286 139Q302 128 312 145Q313 151 307 147Q299 140 288 143Z"/>
+      <path id="eye" d="M252 169L243 174L252 178C248 206 230 200 231 177C231 148 249 146 252 169Z"/>
+      <use href="#eye" x="52" y="-2"/>
+      <path d="M242 214Q278 227 309 198C307 249 258 260 242 214Z" stroke="#17191d" stroke-width="4"/>
+    </g>
+    <path d="M261 235Q282 219 295 229Q283 247 261 235Z" stroke="none"/>
+    <path d="M302 194Q310 195 315 202M237 218Q238 213 245 210" fill="none" stroke-width="4"/>
+    <path d="M222 202l-2 7M229 201l-2 7M321 212l-4 9M329 211l-4 9M337 210l-4 9" stroke-width="2.5"/>
+  </g>
+</svg>

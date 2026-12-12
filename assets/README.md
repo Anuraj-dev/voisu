@@ -1,7 +1,6 @@
 # Site assets
 
-Every logo on the site comes from **`logo.svg`**. The pages reference it
-directly (header, footer, docs). The favicons, touch icon and share card
+The homepage and docs use **`logo.svg`** in the header and footer. The favicons, touch icon and share card
 are PNGs rendered from it.
 
 ## Swap the logo
@@ -27,6 +26,11 @@ match.
 
 ## Other files
 
+- `stride.svg`: the landing page microphone illustration. The feature illustrations
+  are inline in `index.html`.
+- `guide.svg`: the illustrated handbook on the docs overview.
+- `fonts/`: Latin variable fonts from Fontsource (`@fontsource-variable/dm-sans`
+  5.3.1 and `@fontsource-variable/source-serif-4` 5.3.2), with their OFL licenses.
 - `site.css`: the one stylesheet for every page.
 - `site.js`: install tabs, copy buttons, docs menu. Pages work without it.
 - `hero.js`: the landing-page capsule animation.

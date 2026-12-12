@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 176" fill="#f7faf8" stroke="#17191d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+  <title>Open Voisu handbook</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .glints { fill: #f7faf8; }
+      .rays { stroke: #f7faf8; }
+    }
+  </style>
+  <g class="glints" stroke="none" fill="#17191d">
+    <path d="M39 18Q40 32 49 33Q40 34 39 48Q38 34 29 33Q38 32 39 18M194 98Q195 111 204 112Q195 113 194 126Q193 113 184 112Q193 111 194 98M183 138Q184 131 189 130Q184 129 183 121Q182 129 177 130Q182 131 183 138"/>
+  </g>
+  <path class="rays" d="M103 29l-5-12m15 11 2-18m7 22 10-11M18 98l-10 4m13 5-7 8"/>
+  <g transform="rotate(-8 110 95)">
+    <path d="M19 57Q63 42 107 70Q147 43 199 58L184 141Q142 130 117 145Q107 153 97 145Q65 132 30 140Z" fill="#17191d"/>
+    <path d="M19 55Q63 40 107 66Q147 39 199 54L184 135Q142 124 117 139Q107 147 97 139Q65 126 30 134Z" fill="#65d6a0"/>
+    <path d="M24 50Q73 34 107 60Q142 33 194 49L179 129Q140 117 107 136Q77 118 36 128Z"/>
+    <path d="M30 40Q72 30 107 54Q139 29 188 39L175 120Q139 111 107 133Q76 109 41 120Z"/>
+    <path d="M107 54V133M120 68Q138 53 170 57M120 81Q137 67 164 70M120 94Q135 80 166 82M120 106Q131 96 151 95M49 98Q72 94 94 108M51 108Q74 105 86 112" stroke-width="2.5" fill="none"/>
+    <path d="M141 116L136 148L146 140L154 147L158 114Z" fill="#65d6a0"/>
+    <g transform="rotate(10 73 72)">
+      <rect x="54" y="53" width="38" height="38" rx="8" fill="#17191d"/>
+      <path d="M66 69v6m7-12v18m7-14v10" stroke="#65d6a0" stroke-width="4.5"/>
+    </g>
+  </g>
+</svg>
