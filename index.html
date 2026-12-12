@@ -7,8 +7,8 @@
 <meta name="description" content="Voisu is voice dictation for Linux, Windows and macOS. Press your key, speak, and your words land in the app you're typing in. Install on Fedora, Arch or Debian/Ubuntu, or download the Windows or Mac app.">
 <link rel="canonical" href="https://anuraj-dev.github.io/voisu/">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#17191d">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#e8eae5">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#282621">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fbf8ef">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
 <link rel="icon" type="image/png" sizes="16x16" href="assets/favicon-16.png">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -22,60 +22,138 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Voisu: Hold a key, speak, your words land where you're typing">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&amp;family=Martian+Mono:wdth,wght@75..112.5,100..800&amp;display=swap">
 <link rel="stylesheet" href="assets/site.css">
 <script>document.documentElement.classList.add("js")</script>
 <script src="assets/site.js" defer></script>
 <script src="assets/hero.js" defer></script>
 </head>
-<body>
+<body class="landing">
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="site-header">
   <div class="wrap">
     <a class="brand" href="./" aria-label="Voisu home">
-      <img class="mark" src="assets/logo.svg" alt="" width="32" height="32">
-      <span>voisu</span>
+      <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round">
+        <path d="M4 17v6M12 10v20M20 4v32M28 12v16M36 17v6"/>
+      </svg><span>Voisu</span>
     </a>
     <nav aria-label="Main">
       <ul class="site-nav">
+        <li><a href="#why">Features</a></li>
+        <li><a href="#how">How it works</a></li>
         <li><a href="#install">Install</a></li>
         <li><a href="docs/">Docs</a></li>
-        <li><a class="gh" href="https://github.com/Anuraj-dev/voisu"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a></li>
       </ul>
     </nav>
+    <a class="gh" aria-label="GitHub" href="https://github.com/Anuraj-dev/voisu"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.7"><path d="M3 13 13 3M4 3h9v9"/></svg></a>
   </div>
 </header>
 
 <main id="main">
-
   <section class="hero" aria-labelledby="hero-title">
     <div class="wrap">
       <div>
-        <h1 id="hero-title">Hold a key, speak <span class="land">Your words land where you're typing</span></h1>
-        <p class="lede">Voisu is voice dictation for Linux, Windows and macOS. It turns speech into clean text and puts it in the app you were already using: a reply, a doc, a terminal. On Windows you hold <kbd>Ctrl</kbd>&nbsp;<kbd>Win</kbd> while you talk, on a Mac <kbd>Control</kbd>&nbsp;<kbd>Option</kbd>. On Linux you press your Trigger Key to start and again to stop.</p>
+        <h1 id="hero-title">Talk more.<br><em>Type less.</em></h1>
+        <p class="lede">Press a key and speak. Voisu turns your voice into clean text right where your cursor is.</p>
         <div class="cta-row">
-          <a class="btn primary" data-cta="windows" href="#install-windows">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M0 2.2 6.5 1.3v6.2H0zm7.3-1L16 0v7.5H7.3zM0 8.3h6.5v6.3L0 13.7zm7.3 0H16V16l-8.7-1.2z"/></svg>
-            Download for Windows
+          <a class="btn primary" href="#install">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/>
+            </svg>
+            Get Voisu
           </a>
-          <a class="btn" data-cta="linux" href="#install">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="m3 4.5 3.5 3.5L3 11.5M8.5 12H13"/></svg>
-            Install on Linux
-          </a>
-          <a class="btn" data-cta="mac" href="#install-macos">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" d="M3 3.5h10v7H3zM1.5 12.5h13"/></svg>
-            Download for Mac
+          <a class="btn" href="#how">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M5 4a1.5 1.5 0 0 1 2.3-1.3l13 8a1.5 1.5 0 0 1 0 2.6l-13 8A1.5 1.5 0 0 1 5 20Z"/></svg>
+            See how it works
           </a>
         </div>
-        <p class="cta-note">Free and open source (MIT). Uses your own Deepgram and Groq API keys.</p>
+        <div class="platforms" role="group" aria-label="Installation by platform">
+          <a data-linux href="#install-fedora">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+              <path d="M12 1C7 1 7 6 7 9C7 11 3 15 3 18L1 21Q6 24 9 22H15Q18 24 23 21L21 17Q21 15 18 11C16 8 19 1 12 1Z"/>
+              <path fill="var(--bg)" d="M9 11Q12 14 15 11C19 18 17 21 12 21S5 18 9 11M8 7a1.6 2.4 0 1 0 3.2 0a1.6 2.4 0 1 0-3.2 0M12.5 7a1.7 2.4 0 1 0 3.4 0a1.7 2.4 0 1 0-3.4 0M8 10Q12 7 16 10L12 12Z"/>
+              <path d="M9 7a.8 1.25 0 1 0 1.6 0a.8 1.25 0 1 0-1.6 0M13 7a.8 1.25 0 1 0 1.6 0a.8 1.25 0 1 0-1.6 0"/>
+            </svg>Linux
+          </a>
+          <a href="#install-windows">
+            <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M0 2.2 6.5 1.3v6.2H0zm7.3-1L16 0v7.5H7.3zM0 8.3h6.5v6.3L0 13.7zm7.3 0H16V16l-8.7-1.2z"/></svg>Windows
+          </a>
+          <a href="#install-macos">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+              <path d="M17 1q0 5-5 5 0-4 5-5M20 8C17 5 14 7 12 7.5C10 7.5 8 5 5 8C0 13 6 23 9 23Q12 21.5 15 23Q18 24 21 17C17 15 16.5 11 20 8Z"/>
+            </svg>macOS
+          </a>
+        </div>
       </div>
+      <img class="mascot" src="assets/stride.svg" width="600" height="500" alt="">
+    </div>
+  </section>
 
+  <section id="why" aria-label="Features" class="wrap">
+    <div class="features">
+      <article>
+        <svg viewBox="0 0 84 80" aria-hidden="true">
+          <g transform="rotate(-12 42 44)">
+            <path fill="currentColor" d="M8 40L17 22L65 22L76 44V62L9 63Z"/>
+            <path fill="var(--orange)" d="M9 44L18 23H65L75 44V58H9Z"/>
+            <path fill="var(--paper)" d="M17 20Q17 17 21 17H62Q66 17 66 21L69 42Q70 46 66 46H17Q13 46 14 42Z"/>
+            <path d="M50 25v9H33l5-5m-5 5 5 5M9 57l6-12M75 57l-6-12M18 49l-2 5m7-5-2 5"/>
+          </g>
+          <path d="M11 21l-6-5m15 0-3-9M67 8l5-5M71 15l9-2"/>
+        </svg>
+        <div><h2>Works everywhere</h2><p>Dictate in your email, editor, chat, or terminal.</p></div>
+      </article>
+      <article>
+        <svg viewBox="0 0 84 80" aria-hidden="true">
+          <g transform="rotate(10 42 40)">
+            <path d="M22 40V27a19 19 0 0 1 38 0v13H51V27a10 10 0 0 0-20 0v13Z" fill="var(--paper)"/>
+            <path d="M21 34H61Q66 34 66 39V67Q66 71 61 71H21Q16 71 16 67V39Q16 34 21 34Z" fill="currentColor"/>
+            <rect x="14" y="31" width="49" height="37" rx="5" fill="var(--orange)"/>
+            <path fill="currentColor" d="M36 50a5 5 0 1 1 6 0l1 8h-8Z"/>
+            <path d="M19 40v-4h6M55 63l3-5M50 63l3-5"/>
+          </g>
+          <path fill="currentColor" d="M12 15q1 7 6 8-5 1-6 8-1-7-6-8 5-1 6-8M72 10q1 6 5 7-4 1-5 7-1-6-5-7 4-1 5-7"/>
+        </svg>
+        <div><h2>Private by design</h2><p>Run offline on Linux and Windows, or bring your own keys.</p></div>
+      </article>
+      <article>
+        <svg viewBox="0 0 84 80" aria-hidden="true">
+          <g transform="rotate(-10 42 40)">
+            <path fill="currentColor" d="M44 72Q4 44 12 28Q21 10 43 27Q64 5 75 27Q83 44 44 72Z"/>
+            <path fill="var(--orange)" d="M42 69C-22 21 21 0 42 24C67-4 98 26 42 69Z"/>
+            <path d="M16 32Q16 23 25 22" stroke="var(--paper)"/>
+            <path d="M32 32l-8 7 8 6M51 32l8 7-8 6M45 29l-7 20"/>
+          </g>
+          <path d="M5 22l6 2M10 11l6 6M63 8l4-5M72 14l8-3"/>
+        </svg>
+        <div><h2>Free &amp; open source</h2><p>MIT licensed. No Voisu account or subscription required.</p></div>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="how" aria-labelledby="how-title">
+    <div class="wrap walkthrough">
+      <div>
+        <h2 id="how-title">How it works</h2>
+        <ol>
+          <li>
+            <h3>Press your shortcut</h3>
+            <p>Hold <kbd>Ctrl</kbd> <kbd>Win</kbd> on Windows or <kbd>Control</kbd> <kbd>Option</kbd> on Mac. On Linux, press your trigger key once.</p>
+          </li>
+          <li>
+            <h3>Speak naturally</h3>
+            <p>The overlay shows your voice as sound bars. Say “new paragraph” to start a paragraph, or “first” and “second” to make a list.</p>
+          </li>
+          <li>
+            <h3>Let go to paste</h3>
+            <p>Release the keys, or press again on Linux. Voisu types into your app. If it can’t paste, your text stays on the clipboard.</p>
+          </li>
+        </ol>
+        <a href="docs/using.html">More ways to dictate →</a>
+      </div>
       <figure class="hero-demo">
         <div class="stage-wrap">
-        <div class="stage" data-hero role="img" aria-label="Demo: someone holds Ctrl and Win, the Voisu overlay pill shows their voice as moving level bars, then the spoken sentence appears as typed text in the open window.">
+        <div class="stage" data-hero role="img" aria-label="Demo: someone uses their shortcut, the Voisu overlay pill shows their voice as moving level bars, then the spoken sentence appears as typed text in the open window.">
           <div class="win">
             <div class="win-bar">
               <span class="win-title">Re: Thursday · Mail</span>
@@ -102,103 +180,11 @@
     </div>
   </section>
 
-  <section class="section" id="how" aria-labelledby="how-title">
-    <div class="wrap">
-      <div class="section-head">
-        <div>
-          <h2 id="how-title">Three beats, no window to switch to</h2>
-        </div>
-        <p>Voisu sits in the background: the tray on Windows, the menu bar on a Mac, a user service on Linux. A small pill floats over your screen while it listens, and gets out of the way when your text arrives.</p>
-      </div>
-      <ol class="beats">
-        <li>
-          <span class="num">Recording</span>
-          <h3>Press and talk</h3>
-          <p>Hold <kbd>Ctrl</kbd>&nbsp;<kbd>Win</kbd> on Windows or <kbd>Control</kbd>&nbsp;<kbd>Option</kbd> on a Mac, or press your Trigger Key on Linux. The pill shows your voice as it comes in.</p>
-        </li>
-        <li>
-          <span class="num">Processing</span>
-          <h3>Let go</h3>
-          <p>Release the keys, or press the Trigger Key again. Voisu turns the Recording into a clean Transcript with punctuation.</p>
-        </li>
-        <li>
-          <span class="num">Delivered</span>
-          <h3>Keep typing</h3>
-          <p>The Transcript lands in the window you were typing in when you started. If it can't land there, Voisu keeps it for you instead of dropping it.</p>
-        </li>
-      </ol>
-    </div>
-  </section>
-
-  <section class="section alt" id="why" aria-labelledby="why-title">
-    <div class="wrap">
-      <div class="section-head">
-        <div>
-          <h2 id="why-title">Built to get the words right and put them in the right place</h2>
-        </div>
-        <p>Dictation is only useful if you can trust it with a half-written email. Voisu is careful about what it hears, where it types, and what it keeps.</p>
-      </div>
-
-      <div class="why">
-        <article class="card wide">
-          <h3>Two providers, one Transcript</h3>
-          <p>Deepgram streams while you talk. When you stop, Groq transcribes the whole Recording. Voisu reconciles the two into one Transcript, so a dropped stream or a misheard word in one doesn't cost you the sentence.</p>
-          <div class="flow" aria-hidden="true">
-            <span class="who">Deepgram</span><span class="lane dg"><span></span></span>
-            <span class="who">Groq</span><span class="lane gq"><span></span></span>
-            <span class="who">Voisu</span><span class="lane out"><span></span></span>
-            <span class="axis"><span>you speak</span><span class="stop">stop</span></span>
-          </div>
-        </article>
-
-        <article class="card">
-          <h3>Lands where you were</h3>
-          <p>On Windows, text goes to the window that had focus when you started, even if you clicked away, and your clipboard is put back afterwards. Terminals get their own paste chord.</p>
-        </article>
-
-        <article class="card">
-          <h3>Nothing vanishes</h3>
-          <p>If a paste can't land, Voisu tells you why and keeps the Transcript: on your clipboard, or one click away under <em>Last transcript</em> on Windows and Mac.</p>
-        </article>
-
-        <article class="card">
-          <h3>Your keys, your keyring</h3>
-          <p>API keys live in your desktop keyring, Windows Credential Manager or the macOS Keychain. Logs and history stay on your machine.</p>
-        </article>
-
-        <article class="card">
-          <h3>No root, no raw input</h3>
-          <p>On Linux, Voisu uses your desktop's portals for the shortcut and typing. It never needs <code>uinput</code> or access to input devices.</p>
-        </article>
-
-        <article class="card">
-          <h3>Local, if you like</h3>
-          <p>Switch to Local and your speech never leaves the computer. Voisu runs a whisper.cpp model on your GPU or CPU after asking before a one-time download. Local runs on Linux and Windows; the Mac uses Cloud.</p>
-        </article>
-
-        <article class="card">
-          <h3>An overlay you can place</h3>
-          <p>The pill sits at the bottom centre. Drag it anywhere, save with ✓ or cancel with ✗, and Reset puts it back. On Linux this works on KDE Plasma and Hyprland.</p>
-        </article>
-
-        <article class="card half">
-          <h3>Hands-free when you need it</h3>
-          <p>On Windows, double-tap <kbd>Ctrl</kbd>&nbsp;<kbd>Win</kbd> (on a Mac, <kbd>Control</kbd>&nbsp;<kbd>Option</kbd>) to keep recording without holding the keys; press the chord again to stop. <kbd>Esc</kbd> cancels.</p>
-        </article>
-
-        <article class="card half">
-          <h3>Say the punctuation</h3>
-          <p>Speak marks the way you'd read them: “dash dash”, “slash”, “quote … unquote”, “new paragraph”, or “first … second …” for a numbered list.</p>
-        </article>
-      </div>
-    </div>
-  </section>
-
   <section class="section" id="install" aria-labelledby="install-title">
     <div class="wrap install">
       <div class="section-head">
-        <h2 id="install-title">Pick your system</h2>
-        <p>Every channel installs the same Voisu. After installing, <code>voisu</code> (Linux) or the settings window (Windows and Mac) asks for your API keys and you're ready.</p>
+        <h2 id="install-title">Get Voisu</h2>
+        <p>Choose your system for setup instructions. For offline dictation, choose Local during setup on Linux or in Settings on Windows.</p>
       </div>
 
       <div class="tabs" data-tabs>
@@ -216,7 +202,7 @@
           <div class="procedure">
           <div class="step">
           <p class="step-label"><span class="n">1</span>Install</p>
-          <div class="code"><pre><span class="p">$ </span>sudo dnf copr enable anuraj-dev/voisu
+          <div class="code"><pre tabindex="0"><span class="p">$ </span>sudo dnf copr enable anuraj-dev/voisu
 <span class="p">$ </span>sudo dnf install voisu
 <span class="c"># optional on-screen overlay:</span>
 <span class="p">$ </span>sudo dnf install voisu-overlay</pre></div>
@@ -224,11 +210,11 @@
           <div class="step">
           <p class="step-label"><span class="n">2</span>Finish setup</p>
           <p class="small">Enable the user daemon, then add your API keys. The first time you dictate, your desktop asks you to confirm the shortcut; that choice sticks.</p>
-          <div class="code"><pre><span class="p">$ </span>systemctl --user daemon-reload
+          <div class="code"><pre tabindex="0"><span class="p">$ </span>systemctl --user daemon-reload
 <span class="p">$ </span>systemctl --user enable --now voisu.service
 <span class="p">$ </span>voisu</pre></div>
           <p class="small">Optional overlay (install <code>voisu-overlay</code> first):</p>
-          <div class="code"><pre><span class="p">$ </span>systemctl --user enable --now voisu-overlay.service</pre></div>
+          <div class="code"><pre tabindex="0"><span class="p">$ </span>systemctl --user enable --now voisu-overlay.service</pre></div>
           </div>
           </div>
         </div>
@@ -239,13 +225,13 @@
           <div class="procedure">
           <div class="step">
           <p class="step-label"><span class="n">1</span>Install</p>
-          <div class="code"><pre><span class="p">$ </span>yay -S voisu-bin</pre></div>
+          <div class="code"><pre tabindex="0"><span class="p">$ </span>yay -S voisu-bin</pre></div>
           <p class="small">Build from source instead with <code>yay -S voisu</code>. The two packages conflict, so pick one.</p>
           </div>
           <div class="step">
           <p class="step-label"><span class="n">2</span>Finish setup</p>
           <p class="small">On Hyprland and Omarchy, the setup that <code>voisu</code> opens saves your API keys, writes the trigger binding and starts Voisu's services.</p>
-          <div class="code"><pre><span class="p">$ </span>voisu</pre></div>
+          <div class="code"><pre tabindex="0"><span class="p">$ </span>voisu</pre></div>
           </div>
           </div>
         </div>
@@ -256,7 +242,7 @@
           <div class="procedure stacked">
           <div class="step">
           <p class="step-label"><span class="n">1</span>Install</p>
-          <div class="code"><pre><span class="c"># 1. Add Voisu's signing key.</span>
+          <div class="code"><pre tabindex="0"><span class="c"># 1. Add Voisu's signing key.</span>
 <span class="p">$ </span>sudo install -d -m 0755 /etc/apt/keyrings
 <span class="p">$ </span>curl -fsSL https://anuraj-dev.github.io/voisu/voisu-archive-keyring.asc \
     | sudo tee /etc/apt/keyrings/voisu-archive-keyring.asc &gt;/dev/null
@@ -270,7 +256,7 @@
           <p class="fp"><b>Signing key fingerprint</b><br>4149 EE38 68B3 6B60 0759 2966 D08B CFDC 3412 5B28</p>
           <details class="more">
             <summary>Verify the key first</summary>
-            <div class="code"><pre><span class="c"># Fetch the key to a temp file and check its fingerprint before trusting it.</span>
+            <div class="code"><pre tabindex="0"><span class="c"># Fetch the key to a temp file and check its fingerprint before trusting it.</span>
 <span class="p">$ </span>EXPECT=4149EE3868B36B6007592966D08BCFDC34125B28
 <span class="p">$ </span>curl -fsSL https://anuraj-dev.github.io/voisu/voisu-archive-keyring.asc -o /tmp/voisu.asc
 <span class="p">$ </span>gpg --show-keys --with-colons /tmp/voisu.asc \
@@ -281,7 +267,7 @@
           <div class="step">
           <p class="step-label"><span class="n">2</span>Finish setup</p>
           <p class="small">Setup asks for your API keys, enables the daemon and the native GNOME overlay, and uses <kbd>Ctrl</kbd>&nbsp;<kbd>Space</kbd> by default. If it asks, log out and back in, or reboot.</p>
-          <div class="code"><pre><span class="p">$ </span>voisu</pre></div>
+          <div class="code"><pre tabindex="0"><span class="p">$ </span>voisu</pre></div>
           </div>
           </div>
         </div>
@@ -350,24 +336,30 @@
   </section>
 
   <section class="section alt" id="keys" aria-labelledby="keys-title">
-    <div class="wrap byok">
+    <div class="wrap questions">
       <div>
-        <h2 id="keys-title">No account: you talk to the providers directly</h2>
-        <p class="byok-body">Voisu has no sign-up and no server of its own in the middle. Your audio goes only to the speech providers you configure, using your own API keys, and you pay them for what you use.</p>
-        <p><a href="docs/providers.html">Set up your providers →</a></p>
+        <h2 id="keys-title">Common questions</h2>
+        <a href="docs/">Browse the docs →</a>
       </div>
-      <ul class="provider-list">
-        <li>
-          <span class="sw sw-rec"></span>
-          <strong>Deepgram</strong>
-          <span>Streams a live transcript while you're still talking.</span>
-        </li>
-        <li>
-          <span class="sw sw-proc"></span>
-          <strong>Groq</strong>
-          <span>Transcribes the full Recording when you stop.</span>
-        </li>
-      </ul>
+      <div>
+        <details open>
+          <summary>Do I need API keys?</summary>
+          <p>On Linux and Windows, you can run a local model offline after a one-time download. Cloud mode, required on Mac, uses your own API keys. Provider fees may apply.</p>
+        </details>
+        <details>
+          <summary>Where does my audio go?</summary>
+          <p>Local mode processes audio on your computer. In Cloud mode, audio goes directly to your <a href="docs/providers.html">chosen providers</a>. For example, Deepgram transcribes as you speak and Groq processes the full recording when you stop. Voisu compares the results to catch missed words.</p>
+          <p>Logs and history stay on your computer. See <a href="docs/privacy.html">how Voisu stores keys and recordings</a>.</p>
+        </details>
+        <details>
+          <summary>Can I dictate hands-free?</summary>
+          <p>Yes. Double-tap the shortcut on Windows or Mac, then press it again to finish. Press <kbd>Esc</kbd> to cancel. Linux uses a single press to start and another to stop.</p>
+        </details>
+        <details>
+          <summary>Can I move the overlay?</summary>
+          <p>Yes. Drag the overlay in move mode and save its position. Reset returns it to the bottom centre. On Linux, the overlay works on KDE Plasma and Hyprland.</p>
+        </details>
+      </div>
     </div>
   </section>
 
@@ -377,7 +369,11 @@
   <div class="wrap">
     <div class="foot-grid">
       <div class="foot-brand">
-        <a class="brand" href="./"><img class="mark" src="assets/logo.svg" alt="" width="32" height="32"><span>voisu</span></a>
+        <a class="brand" href="./">
+          <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round">
+            <path d="M4 17v6M12 10v20M20 4v32M28 12v16M36 17v6"/>
+          </svg><span>Voisu</span>
+        </a>
         <p>Voice dictation for Linux, Windows and macOS. MIT licensed. © 2026 Anuraj Jit Saikia.</p>
       </div>
       <div>

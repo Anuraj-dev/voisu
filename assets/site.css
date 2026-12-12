@@ -1,12 +1,12 @@
 /* Voisu site: one stylesheet for the landing page and the docs.
 
-   Identity: an operator's manual for a small instrument. The page is a cool
+   Documentation identity: an operator's manual for a small instrument. The page is a cool
    grey panel; anything that *is* Voisu (the capsule, the hero stage, commands
    you paste) sits on the logo's own ground, #17191D, in both themes. Colour is
    reserved for state: Recording #65D6A0, Processing #8FB4FF, Delivered
    #B8E986, Failure #FF8A8A: the Overlay tokens from DESIGN.md.
 
-   Type: Archivo (variable width) for everything you read, run wide and heavy
+   Docs type: Archivo (variable width) for everything you read, run wide and heavy
    for headings like engraved panel labels; Martian Mono only where a machine
    is speaking (commands, keys, fingerprints).
 
@@ -382,58 +382,374 @@ kbd {
   opacity: 0.75;
 }
 
-/* ---------- Landing: hero ---------- */
-
-.hero {
-  padding: clamp(40px, 7vw, 88px) 0 clamp(56px, 8vw, 104px);
+/* ---------- Landing ---------- */
+@font-face {
+  font-family: "DM Sans";
+  src: url("fonts/dm-sans-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 1000;
+  font-display: swap;
 }
 
-.hero .wrap {
+@font-face {
+  font-family: "Source Serif";
+  src: url("fonts/source-serif-4-latin-wght-normal.woff2") format("woff2");
+  font-weight: 200 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Source Serif";
+  src: url("fonts/source-serif-4-latin-wght-italic.woff2") format("woff2");
+  font-style: italic;
+  font-weight: 200 900;
+  font-display: swap;
+}
+
+.landing {
+  --font: "DM Sans", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", monospace;
+  --serif: "Source Serif", Georgia, serif;
+  --paper: #fbf8ef;
+  --orange: #ff6036;
+  --accent-text: #df431b;
+  --bg: var(--paper);
+  --bg-2: #f4efe3;
+  --surface: #fffdf7;
+  --surface-2: #f0ebdf;
+  --ink: #1d1c19;
+  --ink-2: #45433e;
+  --ink-3: #615e57;
+  --line: #ccc6b9;
+  --line-2: #ddd7cb;
+  --link: #a63311;
+  --sel: #ff603655;
+  --max: 1240px;
+  --gutter: clamp(22px, 5vw, 54px);
+  --radius: 16px;
+  --radius-sm: 8px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .features svg {
+    filter: drop-shadow(0 0 1px var(--paper));
+  }
+
+  .landing {
+    --bg: #282621;
+    --bg-2: #22211e;
+    --surface: #33312b;
+    --surface-2: #413d35;
+    --ink: var(--paper);
+    --ink-2: #e1ddd2;
+    --ink-3: #c1bdb2;
+    --line: #57534c;
+    --line-2: #49453d;
+    --link: #ff9577;
+    --accent-text: #ff7751;
+  }
+}
+
+.landing .site-header .wrap {
+  height: 84px;
+}
+
+.landing .brand {
+  color: var(--ink);
+  font-size: 2rem;
+  line-height: 1;
+  letter-spacing: -.046em;
+  gap: 9px;
+}
+
+.landing .brand svg {
+  color: var(--orange);
+  width: 1.14em;
+  height: auto;
+}
+
+.landing .site-nav a,
+.landing .gh {
+  font-weight: 600;
+  color: var(--ink);
+  font-size: .98rem;
+}
+
+.landing .site-nav a:hover,
+.platforms a:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--orange);
+  text-underline-offset: 5px;
+}
+
+.landing .gh {
+  display: inline-flex;
+  gap: 9px;
+  align-items: center;
+  border-radius: 30px;
+  padding: 10px 19px;
+  line-height: 1.45;
+  text-decoration: none;
+  border: 1.5px solid var(--ink);
+}
+
+.landing .gh svg {
+  width: 20px;
+}
+
+.landing .gh svg:last-child {
+  width: 14px;
+}
+
+.hero .wrap,
+.walkthrough {
   display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-  gap: clamp(32px, 5vw, 64px);
+  grid-template-columns: 48% 52%;
   align-items: center;
 }
 
-/* One face, two voices: the instruction runs wide and black like a panel
-   label; the promise drops to text width. */
-.hero h1 {
-  font-size: clamp(2.5rem, 4.6vw, 4rem);
-  font-weight: 900;
-  font-stretch: 125%;
-  letter-spacing: -0.02em;
-  line-height: 0.98;
+.hero {
+  padding: clamp(44px, 5vw, 76px) 0 clamp(50px, 5.5vw, 84px);
 }
 
-.hero h1 .land {
-  display: block;
-  margin-top: 0.3em;
-  font-size: 0.6em;
-  font-weight: 650;
-  font-stretch: 100%;
-  line-height: 1.12;
-  letter-spacing: -0.01em;
-  color: var(--ink-2);
+.hero h1,
+.section h2 {
+  font: 600 clamp(2.75rem, 4.6vw, 4rem)/1.04 var(--serif);
+  letter-spacing: -.046em;
+}
+
+.hero h1 {
+  font-size: clamp(4rem, 8.05vw, 6.875rem);
+  line-height: .96;
+  margin-left: -.035em;
+}
+
+.hero em {
+  font-weight: 550;
+  color: var(--accent-text);
 }
 
 .lede {
-  max-width: 34em;
-  margin: 24px 0 32px;
+  max-width: 22em;
+  margin: 26px 0 30px;
+  font-size: clamp(1.13rem, 1.55vw, 1.35rem);
+  line-height: 1.5;
+  letter-spacing: -.017em;
   color: var(--ink-2);
-  font-size: clamp(1.04rem, 1.3vw, 1.15rem);
+  text-wrap: pretty;
 }
 
-.cta-row {
+.mascot {
+  width: 100%;
+  height: auto;
+}
+
+.cta-row,
+.platforms,
+.platforms a {
   display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
   align-items: center;
 }
 
-.cta-note {
-  margin: 18px 0 0;
-  color: var(--ink-3);
-  font-size: 0.9rem;
+.cta-row {
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.landing .btn {
+  background: transparent;
+  border: 1.5px solid var(--ink);
+  color: var(--ink);
+  font-weight: 700;
+  padding: 15px 24px;
+  min-height: 54px;
+}
+
+.cta-row svg {
+  width: 17px;
+  height: 17px;
+}
+
+.landing .primary,
+.landing .gh:hover,
+.landing .btn:hover {
+  background: var(--orange);
+  border-color: #1d1c19;
+  color: #1d1c19;
+}
+
+.landing .primary {
+  box-shadow: 0 3px #1d1c19;
+}
+
+.cta-row .primary svg {
+  width: 21px;
+  height: 21px;
+}
+
+.landing .primary:hover {
+  background: #ff7854;
+}
+
+.platforms {
+  gap: 24px;
+  margin-top: 26px;
+}
+
+.platforms a {
+  gap: 7px;
+  padding: 4px 0;
+  color: var(--ink-2);
+  font-size: .94rem;
+  text-decoration: none;
+  font-weight: 550;
+}
+
+.platforms svg {
+  width: 17px;
+  height: 17px;
+}
+
+.platforms a:first-child svg,
+.platforms a:last-child svg {
+  width: 21px;
+  height: 21px;
+}
+
+.features {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-block: 1px solid var(--line);
+  padding-block: 42px;
+}
+
+.features article {
+  display: flex;
+  gap: clamp(14px, 1.4vw, 22px);
+  padding-inline: clamp(16px, 2.5vw, 42px);
+}
+
+.features article + article {
+  border-left: 1px solid var(--line);
+}
+
+.features article:first-child { padding-left: 0; }
+.features article:last-child { padding-right: 0; }
+
+.features svg {
+  width: clamp(56px, 5.35vw, 76px);
+  align-self: flex-start;
+  flex: none;
+  color: #1d1c19;
+  fill: none;
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-width: 3;
+}
+
+.features h2,
+.walkthrough h3 {
+  font-size: 1.28rem;
+  font-weight: 700;
+  letter-spacing: -.035em;
+  margin: 4px 0 8px;
+}
+
+.features p,
+.walkthrough p {
+  font-size: 1rem;
+  line-height: 1.52;
+  color: var(--ink-2);
+  margin: 0;
+}
+
+.walkthrough {
+  grid-template-columns: 44% 50%;
+  justify-content: space-between;
+}
+
+.walkthrough ol {
+  list-style: none;
+  padding: 0;
+  margin: 36px 0 24px;
+}
+
+.walkthrough ol li {
+  position: relative;
+  padding-left: 46px;
+  margin-bottom: 24px;
+}
+
+.walkthrough ol li::before {
+  content: counter(list-item);
+  position: absolute;
+  left: 0;
+  top: -3px;
+  width: 30px;
+  line-height: 30px;
+  text-align: center;
+  background: var(--orange);
+  color: #1d1c19;
+  border-radius: 50%;
+  font-weight: 700;
+}
+
+.landing .tabpanel {
+  scroll-margin-top: 80px;
+}
+
+.landing .tablist button[aria-selected="true"] {
+  box-shadow: inset 0 4px var(--orange);
+}
+
+@media (max-width: 1000px) {
+  .cta-row { gap: 10px; }
+  .cta-row .btn { padding: 12px 16px; font-size: .92rem; min-height: 48px; }
+  .features article { flex-direction: column; }
+  .walkthrough { grid-template-columns: 46% 50%; }
+}
+
+@media (max-width: 820px) {
+  .hero .wrap,
+  .walkthrough {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    gap: 28px;
+  }
+
+  .hero { text-align: center; padding-bottom: 32px; }
+  .hero h1 { font-size: clamp(3.25rem, 16vw, 5.7rem); }
+  .lede { margin: 20px auto 24px; text-wrap: balance; }
+  .cta-row, .platforms { justify-content: center; }
+  .platforms { margin-top: 18px; }
+  .mascot { max-width: 430px; }
+  .hero-demo, .walkthrough > div { width: min(100%, 540px); }
+  .landing .site-header .wrap { height: 68px; }
+  .landing .brand { font-size: 1.6rem; gap: 6px; }
+  .landing .site-nav { gap: 2px; }
+  .landing .gh { padding: 8px 12px; }
+  .landing .gh svg:last-child { display: none; }
+}
+
+@media (max-width: 680px) {
+  .landing .tabpanel { scroll-margin-top: 200px; }
+  .landing .site-nav li:nth-child(-n+2) { display: none; }
+  .landing .site-header .wrap { gap: 8px; }
+  .landing .site-nav a { font-size: .9rem; padding-inline: 6px; }
+  .landing .gh { padding: 8px; }
+  .landing .gh span { display: none; }
+  .features { grid-template-columns: 1fr; padding: 24px 0; gap: 22px; }
+  .features article { flex-direction: row; padding: 0; gap: 18px; }
+  .features article + article { border: 0; }
+  .features h2 { font-size: 1.15rem; }
+  .features p { font-size: .95rem; }
+}
+
+@media (max-width: 400px) {
+  .cta-row .btn { padding: 10px 9px; gap: 6px; font-size: .85rem; }
+  .platforms { gap: 14px; }
+  .landing .rail li { padding: 6px; gap: 4px; font-size: .7rem; }
+  .platforms a { font-size: .84rem; gap: 4px; }
 }
 
 /* ---------- Landing: the stage (hero demo) ---------- */
@@ -450,8 +766,10 @@ kbd {
 /* The stage is a plate of the logo ground in both themes, so the capsule on
    it reads exactly like the mark. */
 .stage {
+  width: 100%;
   position: relative;
   aspect-ratio: 5 / 4;
+  min-height: 330px;
   border-radius: 10px;
   border: 1px solid var(--plate-line);
   background: var(--plate);
@@ -649,8 +967,7 @@ kbd {
   border-left: 1px solid var(--line);
 }
 
-.rail li::before,
-.beats .num::before {
+.rail li::before {
   content: "";
   flex: none;
   width: 14px;
@@ -658,13 +975,11 @@ kbd {
   background: currentColor;
 }
 
-.rail li[data-s="proc"]::before,
-.beats li:nth-child(2) .num::before {
+.rail li[data-s="proc"]::before {
   background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 5.5px);
 }
 
-.rail li[data-s="ok"]::before,
-.beats li:nth-child(3) .num::before {
+.rail li[data-s="ok"]::before {
   width: 10px;
   height: 5px;
   margin: 0 2px 3px;
@@ -724,7 +1039,10 @@ kbd {
 /* ---------- Landing: sections ---------- */
 
 .section {
-  padding: clamp(64px, 9vw, 120px) 0;
+  padding: clamp(56px, 7vw, 96px) 0;
+}
+
+.section + .section {
   border-top: 1px solid var(--line);
 }
 
@@ -741,190 +1059,10 @@ kbd {
   margin-bottom: clamp(32px, 5vw, 56px);
 }
 
-.section h2 {
-  font-size: clamp(1.8rem, 3.4vw, 2.7rem);
-  font-weight: 850;
-  font-stretch: 115%;
-  letter-spacing: -0.015em;
-}
-
 .section-head p {
   margin: 0.35em 0 0;
   color: var(--ink-2);
   max-width: 36em;
-}
-
-/* How it works: three beats under one heavy rule. */
-.beats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-top: 2px solid var(--ink);
-}
-
-.beats li {
-  padding: 22px 28px 8px 0;
-}
-
-.beats li + li {
-  padding-left: 28px;
-  border-left: 1px solid var(--line);
-}
-
-.beats .num {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 0.85rem;
-  font-weight: 650;
-}
-
-.beats li:nth-child(1) .num {
-  color: var(--rec-ink);
-}
-
-.beats li:nth-child(2) .num {
-  color: var(--proc-ink);
-}
-
-.beats li:nth-child(3) .num {
-  color: var(--ok-ink);
-}
-
-.beats .num::before {
-  width: 22px;
-  height: 4px;
-}
-
-.beats h3 {
-  margin: 10px 0 10px;
-  font-size: 1.3rem;
-}
-
-.beats p {
-  color: var(--ink-2);
-  margin: 0 0 0.6em;
-}
-
-/* Why: a ruled spec sheet, two columns of entries. */
-.why {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: clamp(28px, 5vw, 64px);
-}
-
-.card {
-  padding: 22px 0 28px;
-  border-top: 1px solid var(--line);
-}
-
-.card h3 {
-  font-size: 1.12rem;
-  font-weight: 750;
-  font-stretch: 110%;
-  margin-bottom: 8px;
-}
-
-.card p {
-  margin: 0;
-  color: var(--ink-2);
-  max-width: 36em;
-}
-
-.card p + p {
-  margin-top: 0.7em;
-}
-
-.card.wide {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
-  grid-template-rows: auto 1fr;
-  gap: 0 clamp(28px, 5vw, 64px);
-  padding-bottom: 40px;
-  border-top: 2px solid var(--ink);
-}
-
-.card.wide > h3,
-.card.wide > p {
-  grid-column: 1;
-}
-
-/* Two-provider timing diagram, drawn on a plate. */
-.flow {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 14px 16px;
-  align-items: end;
-  padding: 22px 22px 14px;
-  border-radius: 8px;
-  background: var(--plate);
-}
-
-.card.wide > .flow {
-  grid-column: 2;
-  grid-row: 1 / span 2;
-  align-self: start;
-}
-
-.flow .who {
-  font-size: 0.8rem;
-  font-weight: 650;
-  font-stretch: 112%;
-  line-height: 1;
-  color: var(--plate-ink);
-}
-
-.flow .lane {
-  position: relative;
-  height: 14px;
-  border-bottom: 1px solid var(--plate-line);
-}
-
-.flow .lane span {
-  position: absolute;
-  bottom: 3px;
-  height: 9px;
-}
-
-.flow .lane.dg span {
-  left: 0;
-  right: 22%;
-  background: repeating-linear-gradient(90deg, var(--rec) 0 2px, transparent 2px 6px);
-}
-
-.flow .lane.gq span {
-  left: 78%;
-  right: 0;
-  background: var(--proc);
-}
-
-.flow .lane.out span {
-  left: 86%;
-  right: 0;
-  background: var(--ok);
-}
-
-.flow .axis {
-  grid-column: 2;
-  position: relative;
-  height: 1.6em;
-  font-family: var(--mono);
-  font-size: 0.64rem;
-  color: var(--plate-ink-2);
-}
-
-.flow .axis span {
-  position: absolute;
-  top: 2px;
-  left: 0;
-}
-
-.flow .axis .stop {
-  left: 78%;
-  transform: translateX(-50%);
 }
 
 /* Install: one selector, then a numbered procedure. The tabs carry the
@@ -1233,31 +1371,39 @@ details.more > :last-child {
   color: var(--ink-2);
 }
 
-/* Keys strip */
-.byok {
+/* Frequently asked questions */
+.questions {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-  gap: clamp(24px, 4vw, 56px);
-  align-items: center;
+  grid-template-columns: 42% 52%;
+  justify-content: space-between;
+  gap: 24px;
 }
 
-.byok p {
+.questions h2 {
+  margin-bottom: 24px;
+}
+
+.questions details {
+  border-bottom: 1px solid var(--line);
+}
+
+.questions summary {
+  padding: 18px 0;
+  font-size: 1.18rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.questions summary::marker {
+  color: var(--accent-text);
+}
+
+.questions p {
   color: var(--ink-2);
+  font-size: 1rem;
 }
 
-.provider-list {
-  display: grid;
-  gap: 0;
-  border-top: 2px solid var(--ink);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.byok-body {
-  margin-top: 18px;
-}
-
+/* Docs state indicators */
 .sw-rec {
   background: var(--rec);
 }
@@ -1276,35 +1422,6 @@ details.more > :last-child {
 
 .sw-idle {
   background: var(--ink-3);
-}
-
-.provider-list li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 4px 16px;
-  padding: 18px 0;
-  border-bottom: 1px solid var(--line);
-}
-
-/* Same marks as the state strip: Deepgram streams, Groq finishes. */
-.provider-list .sw {
-  grid-row: span 2;
-  width: 22px;
-  height: 4px;
-  margin-top: 11px;
-}
-
-.provider-list .sw-rec {
-  background: repeating-linear-gradient(90deg, var(--rec) 0 2px, transparent 2px 5px);
-}
-
-.provider-list strong {
-  font-size: 1.02rem;
-}
-
-.provider-list span:last-child {
-  color: var(--ink-2);
-  font-size: 0.92rem;
 }
 
 /* ---------- Footer ---------- */
@@ -1816,22 +1933,11 @@ ol.steps > li > h3:first-child {
 /* ---------- Responsive ---------- */
 
 @media (max-width: 960px) {
-  .hero .wrap,
   .procedure,
   .agent-install,
-  .byok,
+  .questions,
   .section-head {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .card.wide {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .card.wide > .flow {
-    grid-column: 1;
-    grid-row: auto;
-    margin-top: 22px;
   }
 
   .foot-grid {
@@ -1919,24 +2025,6 @@ ol.steps > li > h3:first-child {
 
   .tablist button {
     padding: 10px 14px 9px;
-  }
-
-  .beats {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .beats li,
-  .beats li + li {
-    padding: 20px 0 14px;
-    border-left: 0;
-  }
-
-  .beats li + li {
-    border-top: 1px solid var(--line);
-  }
-
-  .why {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .rail li {

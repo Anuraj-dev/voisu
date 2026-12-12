@@ -52,42 +52,31 @@
       select(next, true);
     });
 
-    // Default tab: a deep link (#install-windows) wins, then the visitor's OS.
-    var want = -1;
-    var hash = location.hash.slice(1);
-    tabs.forEach(function (t, i) {
-      if (hash && t.getAttribute("aria-controls") === hash) want = i;
-    });
-    if (want < 0) {
-      var key = isWindows ? "windows" : isMac ? "macos" : distro;
-      tabs.forEach(function (t, i) {
-        if (key && t.dataset.os === key) want = i;
-      });
+    // Open linked panels before the browser scrolls, including on repeat clicks.
+    function selectPanel(hash) {
+      var i = panels.findIndex(function (panel) { return "#" + panel.id === hash; });
+      if (i < 0) return false;
+      select(i, false);
+      return true;
     }
-    select(want < 0 ? 0 : want, false);
+
+    if (!selectPanel(location.hash)) {
+      var key = isWindows ? "windows" : isMac ? "macos" : distro;
+      var want = tabs.findIndex(function (t) { return t.dataset.os === key; });
+      select(want < 0 ? 0 : want, false);
+    }
+
+    window.addEventListener("hashchange", function () { selectPanel(location.hash); });
+    document.querySelectorAll(".platforms a").forEach(function (link) {
+      if (link.hasAttribute("data-linux") && distro) link.hash = "install-" + distro;
+      link.addEventListener("click", function () { selectPanel(link.hash); });
+    });
   });
 
-  // In-page links to a tab panel (e.g. the hero's "Download for Windows"
-  // when it points at #install-windows) open that tab.
-  document.addEventListener("click", function (e) {
-    var a = e.target.closest && e.target.closest("a[href^='#install-']");
-    if (!a) return;
-    var tab = document.querySelector("[role=tab][aria-controls='" + a.getAttribute("href").slice(1) + "']");
-    if (tab) tab.click();
-  });
-
-  // ---- Lead with the visitor's platform on the landing page ----
-  var ctaWin = document.querySelector("[data-cta=windows]");
-  var lead = isLinux ? document.querySelector("[data-cta=linux]")
-    : isMac ? document.querySelector("[data-cta=mac]") : null;
-  if (ctaWin && lead) {
-    ctaWin.classList.remove("primary");
-    lead.classList.add("primary");
-    lead.parentNode.insertBefore(lead, ctaWin);
-  }
-  // The demo's keycaps show the Mac chord to Mac visitors.
+  // Match the example to the platform.
   var demoKeys = document.querySelector("[data-keys]");
   if (demoKeys && isMac) demoKeys.innerHTML = "<kbd>Control</kbd><kbd>Option</kbd>";
+  if (demoKeys && isLinux) demoKeys.innerHTML = "<kbd>Trigger key</kbd>";
 
   // ---- Copy buttons ----
   document.querySelectorAll(".code").forEach(function (block) {
