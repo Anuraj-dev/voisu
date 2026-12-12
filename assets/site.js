@@ -14,6 +14,21 @@
   var isMac = !isWindows && /Mac/i.test(platform) && !/iPhone|iPad/i.test(ua);
   var distro = /Ubuntu|Debian/i.test(ua) ? "debian" : /Fedora/i.test(ua) ? "fedora" : /Arch/i.test(ua) ? "arch" : "";
 
+  // CSS keeps the sidebar visible on desktop and when scripts are disabled.
+  var sidebar = document.getElementById("docs-nav");
+  if (sidebar) {
+    var toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "docs-toggle";
+    toggle.textContent = "Documentation";
+    toggle.setAttribute("aria-controls", sidebar.id);
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.addEventListener("click", function () {
+      toggle.setAttribute("aria-expanded", toggle.getAttribute("aria-expanded") !== "true");
+    });
+    sidebar.before(toggle);
+  }
+
   // ---- Tabs (WAI-ARIA tabs pattern, automatic activation) ----
   document.querySelectorAll("[data-tabs]").forEach(function (box) {
     var list = box.querySelector("[role=tablist]");

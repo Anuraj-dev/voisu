@@ -8,7 +8,7 @@
 <link rel="canonical" href="https://anuraj-dev.github.io/voisu/docs/getting-started.html">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#17191d">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#e8eae5">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7faf8">
 <link rel="icon" type="image/png" sizes="32x32" href="../assets/favicon-32.png">
 <link rel="icon" type="image/png" sizes="16x16" href="../assets/favicon-16.png">
 <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
@@ -22,9 +22,6 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Voisu: Hold a key, speak. Your words land where you're typing.">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&amp;family=Martian+Mono:wdth,wght@75..112.5,100..800&amp;display=swap">
 <link rel="stylesheet" href="../assets/site.css">
 <script>document.documentElement.classList.add("js")</script>
 <script src="../assets/site.js" defer></script>
@@ -35,21 +32,22 @@
 <header class="site-header">
   <div class="wrap">
     <a class="brand" href="../" aria-label="Voisu home">
-      <img class="mark" src="../assets/logo.svg" alt="" width="32" height="32">
-      <span>voisu</span>
+      <img class="mark" src="../assets/logo.svg" alt="" width="32" height="32"><span>voisu</span>
     </a>
     <nav aria-label="Main">
       <ul class="site-nav">
+        <li><a href="../#why">Features</a></li>
+        <li><a href="../#how">How it works</a></li>
         <li><a href="../#install">Install</a></li>
-        <li><a href="./" aria-current="page">Docs</a></li>
-        <li><a class="gh" href="https://github.com/Anuraj-dev/voisu"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a></li>
+        <li><a href="./" aria-current="location">Docs</a></li>
       </ul>
     </nav>
+    <a class="gh" aria-label="GitHub" href="https://github.com/Anuraj-dev/voisu"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.7"><path d="M3 13 13 3M4 3h9v9"/></svg></a>
   </div>
 </header>
 
 <div class="wrap docs">
-  <nav class="docs-nav" aria-label="Docs">
+  <nav class="docs-nav" id="docs-nav" aria-label="Docs">
     <h2>Start here</h2>
     <ul>
         <li><a href="./">Overview</a></li>
@@ -144,22 +142,22 @@
     <ol class="steps">
       <li>
         <p><strong>Install the package.</strong> The overlay is the optional on-screen pill.</p>
-        <div class="code"><pre><span class="p">$ </span>sudo dnf copr enable anuraj-dev/voisu
+        <div class="code"><pre tabindex="0"><span class="p">$ </span>sudo dnf copr enable anuraj-dev/voisu
 <span class="p">$ </span>sudo dnf install voisu
 <span class="c"># optional on-screen overlay:</span>
 <span class="p">$ </span>sudo dnf install voisu-overlay</pre></div>
       </li>
       <li>
         <p><strong>Start the daemon for your user.</strong> Voisu runs as a systemd <em>user</em> service, so nothing needs root from here on.</p>
-        <div class="code"><pre><span class="p">$ </span>systemctl --user daemon-reload
+        <div class="code"><pre tabindex="0"><span class="p">$ </span>systemctl --user daemon-reload
 <span class="p">$ </span>systemctl --user enable --now voisu.service</pre></div>
         <p>If you installed the overlay, turn it on too:</p>
-        <div class="code"><pre><span class="p">$ </span>systemctl --user enable --now voisu-overlay.service</pre></div>
+        <div class="code"><pre tabindex="0"><span class="p">$ </span>systemctl --user enable --now voisu-overlay.service</pre></div>
       </li>
       <li><p><strong>Choose your Trigger Key.</strong> On KDE Plasma and GNOME, your desktop shows a dialog the first time the daemon starts. Pick the key there; the choice persists.</p></li>
       <li>
         <p><strong>Add your keys.</strong> Setup asks for both and checks them with each provider. A fresh install opens on setup; afterwards <code>voisu</code> shows whether Voisu is ready and lets you change settings.</p>
-        <div class="code"><pre><span class="p">$ </span>voisu</pre></div>
+        <div class="code"><pre tabindex="0"><span class="p">$ </span>voisu</pre></div>
       </li>
     </ol>
   </div>
@@ -170,12 +168,12 @@
     <ol class="steps">
       <li>
         <p><strong>Install the package.</strong></p>
-        <div class="code"><pre><span class="p">$ </span>yay -S voisu-bin</pre></div>
+        <div class="code"><pre tabindex="0"><span class="p">$ </span>yay -S voisu-bin</pre></div>
         <p>To build from source instead, install <code>voisu</code>. The two packages conflict, so pick one.</p>
       </li>
       <li>
         <p><strong>Open Voisu.</strong> A fresh install opens on setup, which asks for your API keys and checks them with each provider. A fresh install opens on setup; afterwards <code>voisu</code> shows whether Voisu is ready and lets you change settings.</p>
-        <div class="code"><pre><span class="p">$ </span>voisu</pre></div>
+        <div class="code"><pre tabindex="0"><span class="p">$ </span>voisu</pre></div>
         <p>On Hyprland and Omarchy there is no shortcut dialog, so setup binds the Trigger Key for you: <kbd>Caps Lock</kbd> if you accept the default, or <kbd>Right Alt</kbd> if you decline or Caps Lock is already bound. It also turns on Paste, which presses the paste shortcut from your Hyprland config (Omarchy's universal paste included), and starts Voisu's services. Using Caps Lock as the Trigger Key stops it toggling caps on that key.</p>
       </li>
     </ol>
@@ -187,7 +185,7 @@
     <ol class="steps">
       <li>
         <p><strong>Add the repository and install.</strong></p>
-        <div class="code"><pre><span class="c"># Add Voisu's signing key.</span>
+        <div class="code"><pre tabindex="0"><span class="c"># Add Voisu's signing key.</span>
 <span class="p">$ </span>sudo install -d -m 0755 /etc/apt/keyrings
 <span class="p">$ </span>curl -fsSL https://anuraj-dev.github.io/voisu/voisu-archive-keyring.asc \
     | sudo tee /etc/apt/keyrings/voisu-archive-keyring.asc &gt;/dev/null
@@ -201,7 +199,7 @@
         <p class="fp"><b>Signing key fingerprint</b><br>4149 EE38 68B3 6B60 0759 2966 D08B CFDC 3412 5B28</p>
         <details class="more">
           <summary>Verify the key first</summary>
-          <div class="code"><pre><span class="c"># Fetch the key to a temp file and check its fingerprint before trusting it.</span>
+          <div class="code"><pre tabindex="0"><span class="c"># Fetch the key to a temp file and check its fingerprint before trusting it.</span>
 <span class="p">$ </span>EXPECT=4149EE3868B36B6007592966D08BCFDC34125B28
 <span class="p">$ </span>curl -fsSL https://anuraj-dev.github.io/voisu/voisu-archive-keyring.asc -o /tmp/voisu.asc
 <span class="p">$ </span>gpg --show-keys --with-colons /tmp/voisu.asc \
@@ -211,7 +209,7 @@
       </li>
       <li>
         <p><strong>Run setup.</strong></p>
-        <div class="code"><pre><span class="p">$ </span>voisu</pre></div>
+        <div class="code"><pre tabindex="0"><span class="p">$ </span>voisu</pre></div>
         <p>Setup asks for your API keys, enables the daemon and the native GNOME overlay, and uses <kbd>Ctrl</kbd>&nbsp;<kbd>Space</kbd> as the Trigger Key by default. If it asks, log out and back in, or reboot.</p>
       </li>
     </ol>
@@ -221,7 +219,7 @@
     <h3 class="panel-title">Other desktops (X11, Cinnamon)</h3>
     <p class="meta">X11 sessions · no shortcut portal</p>
     <p>Install with your distribution's tab, then bind the Trigger Key yourself. In <em>System Settings → Keyboard → Shortcuts → Custom Shortcuts</em>, add a shortcut that runs:</p>
-    <div class="code"><pre><span class="p">$ </span>voisu toggle</pre></div>
+    <div class="code"><pre tabindex="0"><span class="p">$ </span>voisu toggle</pre></div>
     <p>On X11 Voisu uses <code>xclip</code> for the clipboard, and its feedback arrives as desktop notifications instead of the pill.</p>
   </div>
 </div>

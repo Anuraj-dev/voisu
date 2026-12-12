@@ -1,6 +1,6 @@
 # Site assets
 
-The docs use **`logo.svg`** in the header and footer. The favicons, touch icon and share card
+The homepage and docs use **`logo.svg`** in the header and footer. The favicons, touch icon and share card
 are PNGs rendered from it.
 
 ## Swap the logo
@@ -26,8 +26,9 @@ match.
 
 ## Other files
 
-- `stride.svg`: the landing page microphone illustration. The matching waveform
-  wordmark and feature illustrations are inline in `index.html`.
+- `stride.svg`: the landing page microphone illustration. The feature illustrations
+  are inline in `index.html`.
+- `guide.svg`: the illustrated handbook on the docs overview.
 - `fonts/`: Latin variable fonts from Fontsource (`@fontsource-variable/dm-sans`
   5.3.1 and `@fontsource-variable/source-serif-4` 5.3.2), with their OFL licenses.
 - `site.css`: the one stylesheet for every page.
