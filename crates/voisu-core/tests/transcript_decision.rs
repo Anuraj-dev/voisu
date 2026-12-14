@@ -382,6 +382,148 @@ async fn a_reconstruction_that_invents_text_is_rejected() {
     assert!(decision.validation_reason.contains("added text"));
 }
 
+async fn reconstruct_pair(
+    deepgram: &str,
+    groq: &str,
+    rewrite: &str,
+    dictionary: &[&str],
+) -> voisu_core::TranscriptDecision {
+    let mut pipeline = TranscriptDecisionPipeline::with_intent_reconstruction(
+        IntentModel {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            result: rewrite.to_owned(),
+            fail: false,
+        },
+        Duration::from_secs(5),
+        dictionary.iter().map(|term| (*term).to_owned()).collect(),
+    );
+    let sources = vec![
+        SourceTranscript {
+            provider: Provider::Deepgram,
+            text: deepgram.to_owned(),
+        },
+        SourceTranscript {
+            provider: Provider::Groq,
+            text: groq.to_owned(),
+        },
+    ];
+    let PreparedTranscriptDecision::Reconstruct(attempt) = pipeline.prepare(sources).await.unwrap()
+    else {
+        panic!("material disagreement must reconstruct");
+    };
+    pipeline.reconstruct(attempt).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_name_neither_provider_heard_is_rejected() {
+    // "lid closed on one and lid open on one", misheard by both providers.
+    for rewrite in [
+        "I leave Chrome on one and leave OpenCode on one.",
+        "I leave clothes on one and leave OpenCode on one.",
+        "I leave Chrome on one and leave open on one.",
+        "I leave clothes on one and leave opencode on one.",
+    ] {
+        let decision = reconstruct_pair(
+            "I leave clothes on one and leave opens in one.",
+            "I lead close on one and lead open in one.",
+            rewrite,
+            &["OpenCode"],
+        )
+        .await;
+        assert_eq!(
+            decision.intent_reconstruction.unwrap().outcome,
+            IntentReconstructionOutcome::Rejected,
+            "{rewrite}"
+        );
+        assert!(decision.validation_reason.contains("name"), "{rewrite}");
+        assert!(!decision.transcript.0.contains("Chrome"));
+        assert!(!decision.transcript.0.contains("OpenCode"));
+    }
+}
+
+#[tokio::test]
+async fn punctuation_does_not_hide_a_name_neither_provider_heard() {
+    for rewrite in [
+        "Send the parcel to \u{201c}Kyoto\u{201d} tomorrow.",
+        "Send the parcel to O\u{2019}Reilly tomorrow.",
+        "Send the parcel \u{2014} Kyoto tomorrow.",
+        "Send the parcel to office\u{2014}Kyoto tomorrow.",
+    ] {
+        let decision = reconstruct_pair(
+            "send the parcel to the office tomorrow",
+            "sent a partial two the orifice to morrow",
+            rewrite,
+            &[],
+        )
+        .await;
+        assert_eq!(
+            decision.intent_reconstruction.unwrap().outcome,
+            IntentReconstructionOutcome::Rejected,
+            "{rewrite}"
+        );
+        assert!(decision.validation_reason.contains("name"), "{rewrite}");
+    }
+}
+
+#[tokio::test]
+async fn names_a_provider_heard_approximately_are_kept() {
+    for (deepgram, groq, rewrite) in [
+        (
+            "please start open code on the server",
+            "police star open coat on the server",
+            "Please start OpenCode on the server.",
+        ),
+        (
+            "ask cloud about the failing build today",
+            "as clawed above the sailing bill to day",
+            "Ask Claude about the failing build today.",
+        ),
+        (
+            "open the g i t h u b page for me",
+            "often the jeep cub beige for me",
+            "Open the GitHub page for me.",
+        ),
+        (
+            "set it to five gigahertz now please",
+            "said it too five giga hurts now police",
+            "Set it to 5GHz now please.",
+        ),
+        (
+            "move the page to next dot js and source slash foo bar dot ts",
+            "moved a page two next dot chess and sauce slash foo bar dot tea",
+            "Move the page to Next.js and src/FooBar.ts.",
+        ),
+        (
+            "book the room for monday through friday please",
+            "cook a broom four monday threw friday police",
+            "Book the room for Monday\u{2013}Friday please.",
+        ),
+        (
+            "set the limit to five mebibytes per second",
+            "said a limit two five maybe bites a second",
+            "Set the limit to 5 MiB/s.",
+        ),
+        (
+            "connect the laptop to wifi and ask o'reilly",
+            "collect a lap top two wifi and tusk oh riley",
+            "Connect the laptop to Wi-Fi and ask O\u{2019}Reilly.",
+        ),
+        (
+            "चैटजीपीटी खोलो और build चलाओ",
+            "चार्ट खोलो और bill चलो",
+            "अब ChatGPT खोलो और build चलाओ",
+        ),
+    ] {
+        let decision = reconstruct_pair(deepgram, groq, rewrite, &["OpenCode", "Claude"]).await;
+        assert_eq!(
+            decision.selection,
+            TranscriptSelection::IntentReconstructed,
+            "{rewrite}: {}",
+            decision.validation_reason
+        );
+    }
+}
+
 #[tokio::test]
 async fn joining_spelled_out_letters_is_not_rejected_as_dropped_speech() {
     let sources = vec![
@@ -4840,7 +4982,17 @@ async fn an_accepted_intent_reconstruction_is_corrected() {
     );
     pipeline.set_user_vocabulary(vec!["Rust".to_owned()]);
 
-    let attempt = match pipeline.prepare(divergent_sources()).await.unwrap() {
+    let sources = vec![
+        SourceTranscript {
+            provider: Provider::Deepgram,
+            text: "Deploy the rust service today.".to_owned(),
+        },
+        SourceTranscript {
+            provider: Provider::Groq,
+            text: "Destroy a rusty surface to day.".to_owned(),
+        },
+    ];
+    let attempt = match pipeline.prepare(sources).await.unwrap() {
         PreparedTranscriptDecision::Reconstruct(attempt) => attempt,
         PreparedTranscriptDecision::Ready(_) => panic!("material disagreement must reconstruct"),
     };
