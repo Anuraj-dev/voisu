@@ -29,17 +29,16 @@ use voisu_app::overlay::reveal::{
 };
 use voisu_app::overlay::waveform::{Waveform, poll_target};
 use voisu_app::overlay::{
-    LIMIT_APPROACHING_CLASS, LIMIT_WARNING_CLASS, LevelPollAction, LevelPollLatch, LimitWarning,
-    LimitWarningLatch, NoSpeechNotifyLatch, ObservedSignal, OverlayPhase, OverlayView,
-    PILL_BAR_COUNT, PILL_BAR_GAP, PILL_BAR_WIDTH, PILL_HEIGHT, PILL_MAX_LINES, PILL_WIDTH,
-    PositionWatch, PresentationController, PresentationTracker, RecordingNotifyLatch,
-    RungNotification, STATUS_POLL_PERIOD, STATUS_ROUND_TRIP_DEADLINE, SavedPosition, StatusCadence,
-    StatusWorker, TickAction, TickObservation, connect_within, edge_falloff_alpha, fetch_status,
-    limit_notification_body, limit_warning_class, limit_warning_from_response, needs_fresh_map,
-    notification_rung_choice, phase_glyph, pill_text, poll_tick, read_until_eof_within,
-    recording_bar_height, recording_bar_rgb, recording_identity, recording_remaining,
-    resting_floor, shows_idle, sweep_brightness, text_pill_text_width, text_pill_width,
-    write_within,
+    LIMIT_WARNING_CLASS, LevelPollAction, LevelPollLatch, LimitWarning, LimitWarningLatch,
+    NoSpeechNotifyLatch, ObservedSignal, OverlayPhase, OverlayView, PILL_BAR_COUNT, PILL_BAR_GAP,
+    PILL_BAR_WIDTH, PILL_HEIGHT, PILL_MAX_LINES, PILL_WIDTH, PositionWatch, PresentationController,
+    PresentationTracker, RecordingNotifyLatch, RungNotification, STATUS_POLL_PERIOD,
+    STATUS_ROUND_TRIP_DEADLINE, SavedPosition, StatusCadence, StatusWorker, TickAction,
+    TickObservation, connect_within, edge_falloff_alpha, fetch_status, limit_notification_body,
+    limit_warning_class, limit_warning_from_response, needs_fresh_map, notification_rung_choice,
+    phase_glyph, poll_tick, read_until_eof_within, recording_bar_height, recording_bar_rgb,
+    recording_identity, recording_remaining, resting_floor, shows_idle, sweep_brightness,
+    text_pill_text_width, text_pill_width, write_within,
 };
 use voisu_core::{Command, Request, Response, socket_path};
 
@@ -438,7 +437,7 @@ fn build_feedback(application: &gtk::Application, selection: FeedbackSelection) 
         "window, window.background, window.csd, window.background.csd, window decoration, window.background decoration { background: transparent; background-color: transparent; background-image: none; box-shadow: none; border: none; outline: none; }
          window * { background-color: transparent; background-image: none; box-shadow: none; }
          .capsule { background: rgba(23, 25, 29, 0.96); border-radius: 20px; border: 1px solid rgba(244, 245, 247, 0.28); padding: 5px 7px; }
-         .capsule.failure, .capsule.loading, .capsule.unavailable, .capsule.copied, .capsule.limitsoon { padding: 4px 14px; }
+         .capsule.failure, .capsule.loading, .capsule.unavailable, .capsule.copied { padding: 4px 14px; }
          .capsule .state-label, .capsule .meter { color: #F4F5F7; font-size: 10pt; font-weight: 600; }
          .capsule.processing .state-label, .capsule.processing .meter { color: #8FB4FF; }
          .capsule.success .state-label, .capsule.success .meter { color: #65D6A0; font-size: 13pt; }
@@ -448,7 +447,6 @@ fn build_feedback(application: &gtk::Application, selection: FeedbackSelection) 
          .capsule.unavailable .state-label, .capsule.unavailable .meter { color: #FFB454; }
          .capsule.nospeech .state-label, .capsule.nospeech .meter { color: #FFB454; }
          .capsule.copied .state-label { color: #FFB454; }
-         .capsule.limitsoon .state-label { color: #FFB454; }
          .capsule.limitwarn { border: 1px solid rgba(255, 138, 138, 0.9); box-shadow: 0 0 8px rgba(255, 138, 138, 0.35); }
          .capsule.moving { border: 1px dashed rgba(244, 245, 247, 0.55); padding: 0 3px; }
          .move-button { min-width: 24px; min-height: 24px; padding: 0; margin: 0; border-radius: 12px; background: transparent; background-image: none; border: 0; box-shadow: none; outline: none; color: #F4F5F7; font-size: 11pt; font-weight: 700; }
@@ -704,7 +702,6 @@ fn install_surface_feedback(
                 &rendered,
                 view,
                 warning,
-                remaining,
             )
         {
             // A new Recording over a pill still up, or still waiting on its
@@ -1689,7 +1686,6 @@ fn render_surface(
     rendered: &Cell<MeterState>,
     view: OverlayView,
     warning: Option<LimitWarning>,
-    remaining: Option<Duration>,
 ) -> Option<Size> {
     let CapsuleSurface {
         window,
@@ -1708,7 +1704,6 @@ fn render_surface(
         "nospeech",
         "copied",
         LIMIT_WARNING_CLASS,
-        LIMIT_APPROACHING_CLASS,
     ] {
         capsule.remove_css_class(class);
     }
@@ -1742,11 +1737,11 @@ fn render_surface(
         window.set_visible(false);
         return None;
     }
-    let text = pill_text(view, warning, remaining);
-    if view.phase == OverlayPhase::Recording && !text.is_empty() {
-        capsule.add_css_class(LIMIT_APPROACHING_CLASS);
-    }
-    label.set_label(&text);
+    // A Recording has no words here, not even near its limit: the moving bars
+    // are how the user knows they are still heard, so the limit only recolours
+    // them (amber, then the red border). The notification carries the words.
+    let text = view.capsule_text();
+    label.set_label(text);
     label.set_visible(!text.is_empty());
     // The accessible description lives on the capsule box, not the label: the
     // label is hidden for every graphics-first phase (Recording/Processing/

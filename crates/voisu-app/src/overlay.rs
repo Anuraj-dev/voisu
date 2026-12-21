@@ -301,32 +301,6 @@ pub const fn needs_fresh_map(before: OverlayPhase, next: OverlayPhase) -> bool {
         && !matches!(before, OverlayPhase::Hidden | OverlayPhase::Recording)
 }
 
-/// The CSS class that turns the pill's text amber while the limit approaches.
-pub const LIMIT_APPROACHING_CLASS: &str = "limitsoon";
-
-/// The words the pill shows. Text states (Loading, Unavailable, Failure,
-/// Copied) carry their own; the last minute of a Recording is a text state
-/// too, so it widens the pill like the rest. Silence stays graphics-first: its
-/// amber dotted floor says "no speech" without words. The final ten seconds keep
-/// the amber bars and red border: a countdown in words would lag its own
-/// second. Empty means the pill shows bars or a glyph instead.
-pub fn pill_text(
-    view: OverlayView,
-    warning: Option<LimitWarning>,
-    remaining: Option<Duration>,
-) -> std::borrow::Cow<'static, str> {
-    use std::borrow::Cow;
-    match (view.phase, warning) {
-        (OverlayPhase::Recording, Some(LimitWarning::Approaching)) => remaining
-            .and_then(|left| limit_notification_body(LimitWarning::Approaching, left))
-            .map_or(
-                Cow::Borrowed(limit_warning_body(LimitWarning::Approaching)),
-                Cow::Owned,
-            ),
-        _ => Cow::Borrowed(view.capsule_text()),
-    }
-}
-
 /// The text glyph shown in the capsule's glyph slot. Graphics-first phases
 /// (Recording's live bars, Processing's light sweep, NoSpeech's amber floor)
 /// carry no glyph; only Success ("✓") and Failure ("⚠") keep one.
@@ -2692,49 +2666,6 @@ mod tests {
         watch.refresh();
         release.send(()).unwrap();
         assert_eq!(settle(&mut watch), Some(at(0.9, 0.9)));
-    }
-
-    #[test]
-    fn silence_shows_its_amber_floor_and_the_last_minute_is_text() {
-        let at = |secs| Some(Duration::from_secs(secs));
-        // Silence keeps the bare pill and its amber dotted floor, no words.
-        assert_eq!(pill_text(OverlayView::no_speech(), None, None), "");
-        let phase_view = |phase| OverlayView {
-            phase,
-            visible_label: "",
-            accessible_label: "",
-        };
-        let recording = phase_view(OverlayPhase::Recording);
-        assert_eq!(pill_text(recording, None, at(120)), "");
-        // The first tick of the warning says exactly what the notification does.
-        assert_eq!(
-            pill_text(recording, Some(LimitWarning::Approaching), at(60)),
-            limit_warning_body(LimitWarning::Approaching)
-        );
-        assert_eq!(
-            pill_text(recording, Some(LimitWarning::Approaching), at(42)),
-            "Approaching the recording limit — about 42 seconds left"
-        );
-        // Without a reading, the nominal wording stands in.
-        assert_eq!(
-            pill_text(recording, Some(LimitWarning::Approaching), None),
-            limit_warning_body(LimitWarning::Approaching)
-        );
-        // The final ten seconds stay as bars with the red border.
-        assert_eq!(pill_text(recording, Some(LimitWarning::Final), at(8)), "");
-        // A warning only speaks for a Recording that is still on screen.
-        assert_eq!(
-            pill_text(
-                phase_view(OverlayPhase::Processing),
-                Some(LimitWarning::Approaching),
-                at(40)
-            ),
-            ""
-        );
-        assert_eq!(
-            pill_text(OverlayView::copied(), None, None),
-            OverlayView::copied().visible_label
-        );
     }
 
     #[test]
