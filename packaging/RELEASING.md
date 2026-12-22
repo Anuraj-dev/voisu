@@ -112,7 +112,8 @@ with **Open Anyway** (see the website's Mac setup guide).
 
 COPR is not in this workflow: its Custom-source webhook self-triggers on the same
 tag via `copr-trigger.yml`, self-pins to the highest `v*` tag, and rebuilds from
-`packaging/copr/make-srpm.sh`. It waits for the same green-CI gate first. Nothing to do.
+`packaging/copr/make-srpm.sh`. It waits for the same green-CI gate first, and leaves
+COPR alone if a newer tag appeared meanwhile (that tag has its own run). Nothing to do.
 
 ## Smoke gate — what each leg proves (and what it can't)
 
@@ -159,8 +160,6 @@ installs them directly from `$srcdir` with no versioned subdir.
   Overlay package is unchanged. Both switches default off, so a dev `build-rpm.sh`
   still tests. The build runs as a non-root `builder` with `TMPDIR=/var/tmp` (a
   size-capped `/tmp` tmpfs would overflow).
-- **arch builds no debug symbols.** The leg turns makepkg's `debug` option off, which
-  only drops the `voisu-debug` package; nothing here is published.
 - **arch runs no tests.** The source PKGBUILD has no `check()`: the workspace test
   suite is already gated on every push/PR by `ci.yml`, and running it again would
   only slow every user's AUR build and this release gate. This is the one leg that

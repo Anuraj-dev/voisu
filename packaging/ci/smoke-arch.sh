@@ -42,11 +42,6 @@ cp "$repo_root"/packaging/aur/voisu/* "$build/"
 sed -i "s/^pkgver=.*/pkgver=${version}/; s/^pkgrel=.*/pkgrel=1/" "$build/PKGBUILD"
 chown -R builder:builder "$build"
 
-# No debug symbols or voisu-debug package: they slow the build a lot and nothing
-# here looks at them. This package is never published.
-echo 'OPTIONS+=(!debug)' > /home/builder/.makepkg.conf
-chown builder:builder /home/builder/.makepkg.conf
-
 echo "== makepkg -si (source build + install) =="
 su builder -c "cd '$build' && makepkg -si --noconfirm --needed"
 
