@@ -13,10 +13,24 @@ jobs:
     name: Test gate (workspace + 3x flake gate)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # whisper.cpp is C++, which rust-cache does not keep: ccache does.
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_COMPILERCHECK: content
     steps:
       - uses: actions/checkout@v4
       - name: Install native test dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install --yes ccache libxkbcommon-dev
+      - name: Compiler version for the whisper.cpp cache
+        id: cc
+        run: echo "version=$(c++ -dumpfullversion)" >> "$GITHUB_OUTPUT"
+      - name: Cache compiled whisper.cpp
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: whisper-ccache-${{ runner.os }}-${{ steps.cc.outputs.version }}-${{ hashFiles('crates/voisu-whisper-sys/**') }}
+          restore-keys: whisper-ccache-${{ runner.os }}-${{ steps.cc.outputs.version }}-
       # Floats on @stable; the MSRV job pins 1.92.0. Pin both together.
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
