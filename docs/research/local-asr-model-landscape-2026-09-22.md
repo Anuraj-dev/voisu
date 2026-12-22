@@ -97,7 +97,7 @@ Measure on the same host and same audio:
 
 A read-only inventory found an AMD Ryzen AI 7 350, 16 logical CPUs, about 22 GiB RAM, an NVIDIA RTX 5050 Max-Q, and an AMD Radeon 860M. **Correction, 2026-09-22:** `nvidia-smi` failed inside the agent sandbox, but succeeded outside it with exit 0, driver 610.57.04, and 8151 MiB VRAM. The matching open kernel module is installed and loaded. No driver repair is indicated. Voisu's current Whisper worker still passes `--no-gpu` explicitly.
 
-GPU ASR throughput, runtime compatibility, and access under the actual daemon/worker restrictions remain unverified. The proposed next work is a Nemotron CUDA vertical slice followed by the full seven-model development evaluation in [the development plan](../../internal/specs/2026-09-22-local-gpu-development.md). A working driver alone does not establish model execution, sufficient peak memory, or GPU availability inside Voisu's worker sandbox.
+GPU ASR throughput, runtime compatibility, and access under the actual daemon/worker restrictions remain unverified. The proposed next work is a Nemotron CUDA vertical slice followed by the full seven-model development evaluation. A working driver alone does not establish model execution, sufficient peak memory, or GPU availability inside Voisu's worker sandbox.
 
 ## Sources
 

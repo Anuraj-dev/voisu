@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Runs the local CI gates before a branch push that changes more than docs.
+# Skip once with: git push --no-verify
+#
+# Install for every worktree of this clone: tools/dev setup
+set -eu
+
+zero=0000000000000000000000000000000000000000
+while read -r _ local_sha remote_ref _; do
+	[ "$local_sha" != "$zero" ] || continue # deleting a remote branch
+	case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
+	# The gates test the checkout, so they say nothing about another commit.
+	if [ "$local_sha" != "$(git rev-parse HEAD)" ]; then
+		echo "pre-push: $remote_ref is not the checked-out commit; not checked here, CI will" >&2
+		continue
+	fi
+	base=$(git merge-base "$local_sha" origin/main 2>/dev/null || true)
+	if [ -z "$base" ] || git diff --name-only "$base" "$local_sha" | grep -qvE '^docs/.*\.md$|^[^/]*\.md$'; then
+		if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+			echo "pre-push: uncommitted changes are part of this check but not of the push" >&2
+		fi
+		exec "$(git rev-parse --show-toplevel)/tools/dev" check </dev/null
+	fi
+done
