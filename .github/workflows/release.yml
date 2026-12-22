@@ -8,7 +8,8 @@ name: Release
 # The Windows installer builds in parallel (build-windows) and is attached to the
 # Release after it exists (publish-windows); it never gates the Linux jobs.
 #
-# Publishing (apt repo, AUR, GitHub Release) is BLOCKED on the smoke gate: the
+# Publishing (apt repo, AUR, GitHub Release) is BLOCKED on green CI for the
+# tagged code (ci-green) and on the smoke gate: the
 # artifacts are installed through each distro's REAL package-manager path before
 # any live channel is touched. COPR needs nothing here -- its webhook self-
 # triggers on the tag via .github/workflows/copr-trigger.yml.
@@ -62,6 +63,25 @@ jobs:
           fi
           echo "version=${TAG_NAME#v}" >> "$GITHUB_OUTPUT"
           echo "release tag $TAG_NAME accepted (version ${TAG_NAME#v}, on main)"
+
+  # --- refuse to publish code whose CI is not green ---------------------------
+  # Runs beside the builds, so it adds no time; every publish job waits for it.
+  ci-green:
+    name: Require green CI
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require a passing CI run on the tagged code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: packaging/ci/require-green-ci.sh "$GITHUB_SHA"
 
   # --- build the release .deb + binaries + AUR binary tarball ----------------
   build:
@@ -253,7 +273,7 @@ jobs:
   # --- publish: apt repo -> gh-pages ----------------------------------------
   publish-apt:
     name: Publish apt repo (gh-pages)
-    needs: [validate, smoke-source, smoke]
+    needs: [validate, ci-green, smoke-source, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -312,7 +332,7 @@ jobs:
   # --- publish: GitHub Release with assets -----------------------------------
   publish-release:
     name: Publish GitHub Release
-    needs: [validate, smoke-source, smoke]
+    needs: [validate, ci-green, smoke-source, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

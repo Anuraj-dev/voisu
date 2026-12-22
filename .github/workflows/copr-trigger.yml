@@ -16,11 +16,30 @@ on:
     tags:
       - 'v*'
 
-# The job reads nothing from the repo and needs no token.
+# The trigger job reads nothing from the repo and needs no token.
 permissions: {}
 
 jobs:
+  # COPR publishes on its own, outside release.yml, so it needs the same gate.
+  ci-green:
+    name: Require green CI
+    if: ${{ github.event.deleted == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require a passing CI run on the tagged code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: packaging/ci/require-green-ci.sh "$GITHUB_SHA"
+
   trigger:
+    needs: ci-green
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Skip tag deletions (a push event with deleted=true).
