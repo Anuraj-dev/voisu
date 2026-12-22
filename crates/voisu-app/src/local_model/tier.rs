@@ -5,8 +5,6 @@ use super::consented_catalog::{
     ConsentedCatalogEntry, WHISPER_CPP_ENTRY, WHISPER_CPP_SMALL_EN_ENTRY,
 };
 use crate::config::LocalDevice;
-#[cfg(test)]
-use crate::config::LocalModel;
 pub use voisu_core::local_tier::{ACCURATE_ON_CPU_WARNING, ACCURATE_ON_GPU_HINT, LocalTier};
 
 /// A tier's consented catalog entry. The tiers themselves live in
@@ -45,23 +43,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_picks_accurate_on_a_gpu_and_fast_on_the_cpu() {
-        assert_eq!(
-            LocalTier::resolve(LocalModel::Auto, true),
-            LocalTier::Accurate
-        );
-        assert_eq!(LocalTier::resolve(LocalModel::Auto, false), LocalTier::Fast);
-        for on_gpu in [true, false] {
-            assert_eq!(
-                LocalTier::resolve(LocalModel::Accurate, on_gpu),
-                LocalTier::Accurate
-            );
-            assert_eq!(
-                LocalTier::resolve(LocalModel::Fast, on_gpu),
-                LocalTier::Fast
-            );
-        }
-        // `local-device cpu` is the CPU; auto and gpu are a GPU.
+    fn auto_and_gpu_run_on_a_gpu_and_cpu_does_not() {
         assert!(runs_on_gpu(LocalDevice::Auto) && runs_on_gpu(LocalDevice::Gpu));
         assert!(!runs_on_gpu(LocalDevice::Cpu));
     }

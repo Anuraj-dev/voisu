@@ -613,7 +613,7 @@ pub fn set_asr_mode_response(
         Ok(commit) => {
             let mut response = Response::success(
                 daemon_state,
-                crate::local_packaging::annotate_mode_message(
+                annotate_mode_message(
                     commit.mode,
                     format!(
                         "Engine set to {} for your next Recording",
@@ -642,6 +642,16 @@ pub fn engine_name(mode: AsrMode) -> &'static str {
     match mode {
         AsrMode::Local => "Local",
         AsrMode::Cloud => "Cloud",
+    }
+}
+
+/// Switching to Cloud is an opt-out, so the message must not read as a repair.
+fn annotate_mode_message(mode: AsrMode, message: String) -> String {
+    match mode {
+        AsrMode::Cloud => {
+            format!("{message}. Cloud sends your audio online; it doesn't fix the Local model")
+        }
+        AsrMode::Local => message,
     }
 }
 
@@ -705,7 +715,7 @@ fn set_mode_offline(mode: AsrMode) -> Result<String, CliModeError> {
             Err(_) => {
                 let commit = persist_asr_mode(mode)
                     .map_err(|error| CliModeError::new(4, error.message().to_owned()))?;
-                Ok(crate::local_packaging::annotate_mode_message(
+                Ok(annotate_mode_message(
                     commit.mode,
                     engine_saved_for_next_start(commit.mode),
                 ))
@@ -913,6 +923,15 @@ fn read_frame(stream: &mut BufReader<UnixStream>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_switch_to_cloud_warns_about_audio_going_online() {
+        let cloud = annotate_mode_message(AsrMode::Cloud, "Engine set to Cloud".into());
+        assert!(cloud.contains("sends your audio online"));
+        assert!(cloud.contains("doesn't fix the Local model"));
+        let local = annotate_mode_message(AsrMode::Local, "Engine set to Local".into());
+        assert_eq!(local, "Engine set to Local");
+    }
 
     #[test]
     fn busy_status_preserves_daemon_error_before_capability_check() {

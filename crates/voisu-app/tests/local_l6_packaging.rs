@@ -1,4 +1,4 @@
-//! L6 packaging/rollback contracts. Host gates stay unclaimed.
+//! What an install, upgrade and uninstall do to Local models and settings.
 #![allow(clippy::zombie_processes)]
 
 use std::fs;
@@ -14,14 +14,9 @@ use voisu_app::local_model::{
     InstallConsent, ci_fixture_entry, encode_receipt, from_entry, retained_receipt_path,
     store_receipt_atomic,
 };
-use voisu_app::local_packaging::{
-    BinaryIdentity, BinaryRollbackError, USER_OWNED_HINT, binary_rollback, package_may_remove,
-    user_owned_trees,
-};
 use voisu_app::local_setup::{LocalSetupActions, LocalSetupOutcome, run_with};
-use voisu_app::local_worker::{FakeWorker, SupervisorError, WorkerSupervisor};
 use voisu_app::setup::WizardIo;
-use voisu_core::{ASR_MODE_V1, PROTOCOL_VERSION};
+use voisu_core::PROTOCOL_VERSION;
 
 struct Harness {
     runtime: TempDir,
@@ -317,96 +312,41 @@ fn retained_model_restore_is_explicit_setup() {
 }
 
 #[test]
-fn worker_death_does_not_select_cloud() {
-    let mut supervisor = WorkerSupervisor::<FakeWorker>::absent();
-    let worker = FakeWorker {
-        crash: true,
-        ..FakeWorker::default()
-    };
-    supervisor.attach_ready(worker, Instant::now()).unwrap();
-    let error = supervisor
-        .transcribe(voisu_app::local_worker::TranscribeRequest {
-            correlation: voisu_app::local_worker::Correlation {
-                daemon_nonce: "l6".into(),
-                generation: 1,
-                request_id: "1".into(),
-                recording_id: "1".into(),
-                model_receipt_hash: "hash".into(),
-            },
-            pcm: vec![1, 0],
-        })
-        .unwrap_err();
-    assert!(matches!(error, SupervisorError::Crashed));
-    assert_eq!(
-        voisu_app::local_packaging::mode_after_worker_death(voisu_core::AsrMode::Local),
-        voisu_core::AsrMode::Local
-    );
-}
-
-#[test]
-fn supported_binary_rollback_rejects_pre_mode_releases() {
-    let current = BinaryIdentity {
-        version: env!("CARGO_PKG_VERSION"),
-        protocol: PROTOCOL_VERSION,
-        capabilities: &[ASR_MODE_V1],
-    };
-    let compatible = BinaryIdentity {
-        version: "0.56.0",
-        protocol: PROTOCOL_VERSION,
-        capabilities: &[ASR_MODE_V1],
-    };
-    let pre_mode = BinaryIdentity {
-        version: "0.43.2",
-        protocol: PROTOCOL_VERSION,
-        capabilities: &[],
-    };
-    assert!(binary_rollback(&current, &compatible).is_ok());
-    assert_eq!(
-        binary_rollback(&current, &pre_mode),
-        Err(BinaryRollbackError::PreModeRequiresMigration)
-    );
-}
-
-#[test]
 fn uninstall_file_lists_omit_user_owned_trees() {
     let root = workspace_root();
     let spec = fs::read_to_string(root.join("packaging/voisu.spec")).unwrap();
     let files = spec.split("%files").nth(1).unwrap_or(&spec);
-    for tree in user_owned_trees() {
-        assert!(
-            !files.contains(tree.relative),
-            "RPM must not package {}",
-            tree.relative
-        );
+    let user_owned = [".config/voisu", ".local/state/voisu", ".local/share/voisu"];
+    for tree in user_owned {
+        assert!(!files.contains(tree), "RPM must not package {tree}");
     }
-    assert!(!package_may_remove(std::path::Path::new(
-        "/home/raja/.local/state/voisu/models"
-    )));
     let postrm = fs::read_to_string(root.join("packaging/deb/postrm")).unwrap();
     let aur = fs::read_to_string(root.join("packaging/aur/voisu/voisu.install")).unwrap();
     for body in [&postrm, &aur] {
         assert!(body.contains("untouched"), "{body}");
-        assert!(body.contains(".config/voisu"), "{body}");
-        assert!(body.contains(".local/state/voisu"), "{body}");
-        assert!(body.contains(".local/share/voisu"), "{body}");
+        for tree in user_owned {
+            assert!(body.contains(tree), "{body}");
+        }
         assert!(body.contains("leased"), "{body}");
     }
-    assert!(USER_OWNED_HINT.contains("leased artifacts"));
 }
 
+/// `ProtectSystem=strict` leaves only the state directory writable, so models
+/// must live under it.
 #[test]
-fn daemon_and_cli_stay_call_sites() {
-    let daemon = include_str!("../src/bin/voisu-daemon.rs");
-    let cli = include_str!("../src/bin/voisu.rs");
+fn packaged_unit_writes_models_through_state_directory() {
+    let unit = fs::read_to_string(workspace_root().join("packaging/voisu.service")).unwrap();
+    assert!(unit.contains("StateDirectory=voisu"));
     assert!(
-        !daemon.contains("local_packaging"),
-        "packaging contracts stay out of voisu-daemon.rs"
+        !unit.lines().any(|line| line.trim() == "ReadWritePaths=%h"),
+        "fresh-home %h ReadWritePaths must not return"
     );
-    assert!(
-        !cli.contains("local_packaging"),
-        "packaging contracts stay out of voisu.rs"
-    );
-    assert!(cli.contains("engine <local|cloud>"));
+    let models = voisu_app::local_model::models_dir_from_state(
+        Some("/tmp/state".into()),
+        Some("/home/raja".into()),
+    )
+    .unwrap();
+    assert_eq!(models, PathBuf::from("/tmp/state/voisu/models"));
 }
 
 /// The whisper.cpp worker, its ggml libraries and every backend module ship
