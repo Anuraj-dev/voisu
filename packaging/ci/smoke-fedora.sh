@@ -12,7 +12,9 @@ set -euo pipefail
 # test suite (ci.yml gates that on every PR, and COPR runs the spec's %check).
 # VOISU_RPM_SKIP_PRECHECK=1 skips build-rpm.sh's cargo test/build/check, and
 # VOISU_RPM_FAST=1 passes rpmbuild --nocheck and drops the debuginfo/debugsource
-# subpackages. What gets installed is the same main + Overlay package. The build
+# subpackages, and swaps Fedora's slow compile flags for quick ones. The same main
+# + Overlay package is installed, but its binaries are less optimized than COPR's;
+# this RPM is never published. The build
 # still runs as a non-root `builder` with TMPDIR=/var/tmp (a size-capped /tmp
 # tmpfs would overflow); see packaging/RELEASING.md.
 #
