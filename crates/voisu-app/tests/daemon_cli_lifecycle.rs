@@ -12574,8 +12574,10 @@ fn a_disabled_deepgram_without_a_credential_still_completes_the_recording() {
         commands.path(),
         "pw-record",
         r#"#!/bin/sh
+dir=$(dirname "$0")
 yes "$(printf '\001\100\300')" | head -c 6400
 trap 'printf "\002\003"; trap - EXIT; exit 1' INT TERM
+: > "$dir/pw-record.ready"
 i=0
 while [ "$i" -lt 6000 ]; do /usr/bin/sleep 0.01; i=$((i + 1)); done
 "#,
@@ -12609,7 +12611,7 @@ cat > "$dir/clipboard"
 
     let started = voisu(runtime.path(), "start");
     assert!(started.status.success(), "{}", stderr(&started));
-    thread::sleep(Duration::from_millis(50));
+    wait_for_marker(commands.path(), "pw-record.ready");
     let stopped = voisu(runtime.path(), "stop");
     assert!(
         stopped.status.success(),
@@ -12749,8 +12751,10 @@ fn copy_mode_says_copied(extra_environment: &[(&str, &str)]) {
         commands.path(),
         "pw-record",
         r#"#!/bin/sh
+dir=$(dirname "$0")
 yes "$(printf '\001\100\300')" | head -c 6400
 trap 'printf "\002\003"; trap - EXIT; exit 1' INT TERM
+: > "$dir/pw-record.ready"
 i=0
 while [ "$i" -lt 6000 ]; do /usr/bin/sleep 0.01; i=$((i + 1)); done
 "#,
@@ -12787,7 +12791,7 @@ cat > "$dir/clipboard"
     let daemon = Daemon::start_production_with_env(runtime.path(), &environment);
 
     assert!(voisu(runtime.path(), "start").status.success());
-    thread::sleep(Duration::from_millis(50));
+    wait_for_marker(commands.path(), "pw-record.ready");
     let stopped = voisu(runtime.path(), "stop");
     assert!(stopped.status.success(), "{}", stderr(&stopped));
     assert_eq!(stdout(&stopped), "Copied. Paste with Ctrl+V\n");
