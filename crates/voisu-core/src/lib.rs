@@ -2623,14 +2623,16 @@ fn introduces_unheard_name(
             }
             let capitalized = part.starts_with(char::is_uppercase);
             let mixed_case = part.chars().skip(1).any(char::is_uppercase);
-            let is_name = mixed_case
-                || (capitalized && !(opens_sentence && index == 0))
-                || dictionary.contains(&name);
+            let in_dictionary = dictionary.contains(&name);
+            let is_name =
+                mixed_case || (capitalized && !(opens_sentence && index == 0)) || in_dictionary;
             if !is_name || was_heard(name) {
                 continue;
             }
-            // "Monday\u{2013}Friday" was heard if both of its names were.
-            if !part.contains(DASHES)
+            // "Monday\u{2013}Friday" was heard if both of its names were, but a
+            // Dictionary Term written with a dash ("open-code") is one name.
+            if in_dictionary
+                || !part.contains(DASHES)
                 || part.split(DASHES).any(|piece| {
                     written_as_spoken(piece)
                         && piece.contains(char::is_uppercase)

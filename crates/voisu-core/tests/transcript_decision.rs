@@ -422,6 +422,7 @@ async fn a_name_neither_provider_heard_is_rejected() {
         "I leave clothes on one and leave OpenCode on one.",
         "I leave Chrome on one and leave open on one.",
         "I leave clothes on one and leave opencode on one.",
+        "I leave clothes on one and leave open-code on one.",
     ] {
         let decision = reconstruct_pair(
             "I leave clothes on one and leave opens in one.",
@@ -438,6 +439,7 @@ async fn a_name_neither_provider_heard_is_rejected() {
         assert!(decision.validation_reason.contains("name"), "{rewrite}");
         assert!(!decision.transcript.0.contains("Chrome"));
         assert!(!decision.transcript.0.contains("OpenCode"));
+        assert!(!decision.transcript.0.contains("open-code"));
     }
 }
 
