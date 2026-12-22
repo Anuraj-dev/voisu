@@ -1,5 +1,5 @@
 Name:           voisu
-Version:        1.8.1
+Version:        1.8.2
 %{!?voisu_commit:%global voisu_commit unknown}
 # Release is computed by the build scripts and baked in as %%global voisu_release
 # (see packaging/rpm-lib.sh for the unified policy). ONE spec, all channels:
@@ -206,6 +206,10 @@ install -D -m 0644 packaging/icons/voisu.svg %{buildroot}%{_datadir}/icons/hicol
 %{_userunitdir}/voisu-overlay.service
 
 %changelog
+* Tue Dec 22 2026 Voisu maintainers <voisu@example.invalid> - 1.8.2-1
+- fix(core): stop dictation from inventing names you never said (#369)
+- test: catch broken repo rules in CI instead of by eye (#383)
+
 * Mon Dec 21 2026 Voisu maintainers <voisu@example.invalid> - 1.8.1-1
 - fix(overlay): keep the live bars in the last minute instead of text (#380)
 

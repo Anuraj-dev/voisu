@@ -1,6 +1,6 @@
 [package]
 name = "voisu-windows"
-version = "1.8.1"
+version = "1.8.2"
 description = "Voisu for Windows and macOS: tray app for voice dictation"
 edition = "2024"
 license = "MIT"
