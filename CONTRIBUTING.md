@@ -83,7 +83,8 @@ CI is authoritative and runs more. A PR must pass, among other gates:
   packaging shell suites.
 - **Clippy** with `-D warnings` (warnings fail the build).
 - **cargo-audit** with `--deny warnings`; the advisories it ignores are listed in
-  `.github/workflows/ci.yml`.
+  `.github/workflows/ci.yml`. The desktop app's npm packages get `npm audit`.
+- **Desktop UI tests**: `node --test 'ui/**/*.test.js'` in `apps/windows`.
 - **PR title** in Conventional Commits form.
 
 Keep PRs to a single vertical slice with its tests. Build scripts under

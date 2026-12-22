@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a PR cancels that PR's older run. Every other run gets its own
+# group (run_id), so main and release runs are never cancelled or queued.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -98,6 +104,9 @@ jobs:
       # declares its own, so `cargo fmt --all` cannot see it from the root.
       - name: Format check (tools/transcript-quality)
         run: cargo fmt --manifest-path tools/transcript-quality/Cargo.toml -- --check
+      # The Windows and macOS app is its own workspace too.
+      - name: Format check (apps/windows)
+        run: cargo fmt --manifest-path apps/windows/src-tauri/Cargo.toml -- --check
 
   audit:
     name: Advisory gate (cargo-audit vs Cargo.lock)
@@ -146,6 +155,48 @@ jobs:
       # root workspace), so its dependency set needs its own audit pass.
       - name: cargo audit (tools/transcript-quality lockfile)
         run: cargo audit --file tools/transcript-quality/Cargo.lock --deny warnings
+      # The Windows and macOS app has its own Cargo.lock.
+      # 2026-0574..0582: heapless through flacenc, as explained above.
+      # 2026-0543: chrono is unmaintained, with no fixed version. The app uses it
+      # only for today's local date; drop this when it moves off chrono.
+      # 2026-0370..0372 (zbus), 2024-0370 (proc-macro-error) and 2024-0429
+      # (glib): in the lockfile only for Tauri's Linux backend, which this app
+      # never builds.
+      - name: cargo audit (apps/windows lockfile)
+        run: >-
+          cargo audit --file apps/windows/src-tauri/Cargo.lock --deny warnings
+          --ignore RUSTSEC-2026-0543
+          --ignore RUSTSEC-2026-0370
+          --ignore RUSTSEC-2026-0371
+          --ignore RUSTSEC-2026-0372
+          --ignore RUSTSEC-2024-0370
+          --ignore RUSTSEC-2024-0429
+          --ignore RUSTSEC-2026-0574
+          --ignore RUSTSEC-2026-0575
+          --ignore RUSTSEC-2026-0576
+          --ignore RUSTSEC-2026-0577
+          --ignore RUSTSEC-2026-0578
+          --ignore RUSTSEC-2026-0579
+          --ignore RUSTSEC-2026-0580
+          --ignore RUSTSEC-2026-0581
+          --ignore RUSTSEC-2026-0582
+      - name: npm audit (apps/windows UI)
+        working-directory: apps/windows
+        run: npm audit --package-lock-only --audit-level=high
+
+  ui-tests:
+    name: Desktop UI tests (node --test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # These tests import only node builtins and local files: no npm ci.
+      - name: Run the UI tests
+        working-directory: apps/windows
+        run: node --test 'ui/**/*.test.js'
 
   doc:
     name: Doc gate (rustdoc -D warnings)

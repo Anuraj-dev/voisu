@@ -36,6 +36,7 @@ check() {
 	# Same commands as .github/workflows/ci.yml, in cheapest-first order.
 	step cargo fmt --all -- --check
 	step cargo fmt --manifest-path tools/transcript-quality/Cargo.toml -- --check
+	step cargo fmt --manifest-path apps/windows/src-tauri/Cargo.toml -- --check
 	step cargo clippy --workspace --all-targets --locked -- -D warnings
 	step cargo clippy --workspace --all-targets --features overlay --locked -- -D warnings
 	step cargo clippy --manifest-path tools/transcript-quality/Cargo.toml --all-targets --locked -- -D warnings
