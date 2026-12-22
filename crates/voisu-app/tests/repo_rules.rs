@@ -106,6 +106,24 @@ fn every_setting_is_in_both_the_cli_and_the_tui() {
     );
 }
 
+/// Dropping one of these from CI would let broken code merge with green checks.
+#[test]
+fn ci_keeps_its_required_gates() {
+    let ci = read(".github/workflows/ci.yml");
+    for command in [
+        "cargo nextest run --workspace --locked",
+        "cargo test --manifest-path tools/transcript-quality/Cargo.toml --locked",
+        "cargo clippy --all-targets --workspace --locked -- -D warnings",
+        "cargo clippy --workspace --all-targets --features overlay --locked -- -D warnings",
+        "cargo fmt --all -- --check",
+        "RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --locked",
+        "dtolnay/rust-toolchain@1.92.0",
+        "bash packaging/tests/local-asr-release-gate.sh",
+    ] {
+        assert!(ci.contains(command), "ci.yml must run `{command}`");
+    }
+}
+
 /// Local formatting ships on; cloud Goal formatting stays host-only.
 #[test]
 fn packaged_units_ship_dpr_and_never_qwen_formatting() {

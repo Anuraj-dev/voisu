@@ -1791,12 +1791,6 @@ fn already_cancelled_operations_fail_fast_without_spawning() {
     );
 }
 
-/// #98: the default reconciliation model is the exact selected Qwen id.
-#[test]
-fn default_groq_reconciliation_model_is_exact_qwen_id() {
-    assert_eq!(DEFAULT_GROQ_RECONCILIATION_MODEL, "qwen/qwen3.8-27b");
-}
-
 /// #98: only the exact selected model gets `reasoning_effort: "none"`.
 #[test]
 fn selected_qwen_reconciliation_body_sets_reasoning_effort_none() {

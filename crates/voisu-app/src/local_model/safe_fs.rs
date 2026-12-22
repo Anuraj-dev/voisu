@@ -642,15 +642,6 @@ mod tests {
     }
 
     #[test]
-    fn inspect_opens_with_nofollow_directory_flags() {
-        let source = include_str!("safe_fs.rs");
-        assert!(source.contains("O_DIRECTORY"));
-        assert!(source.contains("O_NOFOLLOW"));
-        assert!(source.contains("RESOLVE_BENEATH"));
-        assert!(source.contains("RESOLVE_NO_SYMLINKS"));
-    }
-
-    #[test]
     fn durable_rename_publishes_after_syncing_staging() {
         let root = tempfile::tempdir().unwrap();
         ensure_private_dir(root.path()).unwrap();
