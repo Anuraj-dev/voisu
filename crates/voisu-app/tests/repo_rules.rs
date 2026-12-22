@@ -183,7 +183,8 @@ fn overlay_text_contrast_is_at_least_4_5_to_1() {
     }
 }
 
-/// Relative links in the tracked Markdown still point at something.
+/// Relative links in the tracked Markdown still point at something. A link into
+/// `internal/` works only for maintainers, who have that private folder.
 #[test]
 fn markdown_links_resolve() {
     let mut pages = Vec::new();
@@ -209,7 +210,8 @@ fn markdown_links_resolve() {
             if target.is_empty() || target.contains(':') || target.starts_with('<') {
                 continue;
             }
-            if !page.parent().unwrap().join(target).exists() {
+            let private = target.trim_start_matches("../").starts_with("internal/");
+            if private || !page.parent().unwrap().join(target).exists() {
                 broken.push(format!("{}: {target}", page.display()));
             }
         }

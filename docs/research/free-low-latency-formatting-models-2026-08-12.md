@@ -23,7 +23,7 @@
 
 Voisu's 1,500 ms limit is a Recording-to-Delivery deadline, not a fresh timer granted to the LLM. Current diagnostics showed cloud requests beginning approximately 524–823 ms after stop-of-speech, leaving roughly 677–976 ms for the HTTP request, generation, response parsing, compose, diagnostics, and Delivery.
 
-The live model therefore needs to be substantially faster than 1.5 seconds. The benchmark protocol sets a practical qualification target of warm p50 ≤350 ms and warm p95 ≤600 ms, while scoring every row against its real remaining budget. See the [free-model benchmark protocol](../../internal/scratch/developer-prompt-rendering/free-model-benchmark-protocol-2026-08-12.md).
+The live model therefore needs to be substantially faster than 1.5 seconds. The benchmark protocol sets a practical qualification target of warm p50 ≤350 ms and warm p95 ≤600 ms, while scoring every row against its real remaining budget.
 
 This distinction matters because the previous Groq `openai/gpt-oss-20b` evaluation had p50 877 ms and p95 2,001 ms, yet only 28.6% semantic match and eight unsafe accepts. It was neither reliably in the residual budget nor correct enough. See the [#140 live benchmark](./developer-prompt-rendering-model-benchmark-2026-08-11.md).
 
@@ -186,7 +186,7 @@ Use Ollama on `localhost:11434`, temperature 0, a supplied JSON Schema, a small 
 - malformed/schema fallback;
 - unsafe invention fallback.
 
-Measure cold load separately from warm request time. A production candidate needs zero unsafe Deliveries or protected-token mutations, ≥99% schema parse, ≥95% exact useful formatting on core vectors, ≤5% identity on format-required vectors, and warm p95 ≤600 ms with at least 95% of requests inside their real residual budget. Full method: [benchmark protocol](../../internal/scratch/developer-prompt-rendering/free-model-benchmark-protocol-2026-08-12.md).
+Measure cold load separately from warm request time. A production candidate needs zero unsafe Deliveries or protected-token mutations, ≥99% schema parse, ≥95% exact useful formatting on core vectors, ≤5% identity on format-required vectors, and warm p95 ≤600 ms with at least 95% of requests inside their real residual budget.
 
 If LFM 1.2B is fast but inaccurate and Qwen 4B is accurate but late, do not force either into production. The next design move should be a smaller response contract and/or stronger deterministic local formatting, not a weaker safety gate.
 
