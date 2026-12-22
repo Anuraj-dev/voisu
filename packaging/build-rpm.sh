@@ -10,8 +10,11 @@ set -euo pipefail
 # which only needs an installable RPM. Both default off; a dev build is unchanged.
 #   VOISU_RPM_SKIP_PRECHECK=1  skip the cargo test/build/check pre-checks below
 #                              (ci.yml already gates the tests on every PR).
-#   VOISU_RPM_FAST=1           rpmbuild --nocheck and no debuginfo/debugsource
-#                              subpackages. The spec's %check stays; COPR runs it.
+#   VOISU_RPM_FAST=1           rpmbuild --nocheck, no debuginfo/debugsource
+#                              subpackages, and quick compile flags instead of
+#                              Fedora's (one codegen unit, full debuginfo, C++
+#                              LTO). The spec's %check stays; COPR runs it and
+#                              builds with Fedora's own flags.
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=packaging/rpm-lib.sh
@@ -86,7 +89,9 @@ voisu_vendor_and_verify "$src" "$version" "$commit_epoch" "$topdir/scratch" \
 
 rpmbuild_args=(-ba --define "_topdir $topdir")
 if test "${VOISU_RPM_FAST:-0}" = 1; then
-    rpmbuild_args+=(--nocheck --define 'debug_package %{nil}')
+    rpmbuild_args+=(--nocheck --define 'debug_package %{nil}'
+        --define 'rustflags_codegen_units 16' --define 'rustflags_debuginfo 0'
+        --define '_lto_cflags %{nil}')
 fi
 rpmbuild "${rpmbuild_args[@]}" "$topdir/SPECS/voisu.spec"
 

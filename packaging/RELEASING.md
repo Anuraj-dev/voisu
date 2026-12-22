@@ -66,7 +66,9 @@ push tag vX.Y.Z
       │
       ▼
   validate ─ strict ^v[0-9]+\.[0-9]+\.[0-9]+$; FAILS the run on a malformed tag
-      │
+      │      In parallel, ci-green waits for ci.yml to pass on the tagged code
+      │      (or, for a version-bump commit, its parent). PUBLISHING BLOCKS ON
+      │      IT; copr-trigger.yml runs the same gate before poking COPR.
       ▼
    build ─── ubuntu:26.04 container: build-deb.sh (release .deb, revision -1),
       │      release binaries, and the AUR voisu-bin tarball + SHA256SUMS.
@@ -110,7 +112,8 @@ with **Open Anyway** (see the website's Mac setup guide).
 
 COPR is not in this workflow: its Custom-source webhook self-triggers on the same
 tag via `copr-trigger.yml`, self-pins to the highest `v*` tag, and rebuilds from
-`packaging/copr/make-srpm.sh`. Nothing to do.
+`packaging/copr/make-srpm.sh`. It waits for the same green-CI gate first, and leaves
+COPR alone if a newer tag appeared meanwhile (that tag has its own run). Nothing to do.
 
 ## Smoke gate — what each leg proves (and what it can't)
 
@@ -148,7 +151,10 @@ installs them directly from `$srcdir` with no versioned subdir.
 - **fedora runs no tests.** The leg only proves the RPM builds and installs. It sets
   `VOISU_RPM_SKIP_PRECHECK=1` (skip `build-rpm.sh`'s `cargo test`/`build`/`check`
   pre-checks) and `VOISU_RPM_FAST=1` (`rpmbuild --nocheck`, no debuginfo/debugsource
-  subpackages); `ci.yml` gates the tests on every PR and COPR still runs the spec's
+  subpackages, and quick compile flags instead of Fedora's: 16 codegen units, no
+  debuginfo, no C++ LTO). The RPM is never published; COPR builds the shipped one with
+  Fedora's own flags, so a failure only those flags cause shows up in COPR, not here.
+  Tests are covered elsewhere: `ci.yml` gates the tests on every PR and COPR still runs the spec's
   `%check`. That should cut the job from about 30 to about 10 minutes (v0.75.0 spent ~8 min
   in pre-checks, ~8 min in `%check`, ~3 min in debuginfo). The installed main +
   Overlay package is unchanged. Both switches default off, so a dev `build-rpm.sh`
@@ -250,6 +256,8 @@ Recovery from an expired repo is simply to re-run the refresh (Actions →
 |---------|-------|-----|
 | `validate` fails immediately | tag is not strict `vX.Y.Z` | delete the bad tag, re-tag correctly |
 | `validate` fails: "tag commit … is not on origin/main" | tag pushed on a commit that is not an ancestor of `main` (DRIVER DECISION: releases come only from main) | merge the work to main first, then tag the commit on main |
+| `Require green CI` fails: "CI ended with …" | the tagged code failed `ci.yml` | nothing was published; fix it on main and tag again, or if it was a flake re-run CI until it is green, then re-run this job here and in `copr-trigger.yml` |
+| `Require green CI` fails: "no CI run on …" | the commit was never checked | `gh workflow run ci.yml --ref vX.Y.Z`, then re-run this job here and in `copr-trigger.yml` |
 | `build` fails in build-deb.sh: "release build requires HEAD to be exactly at tag" | tag not on the release commit, or crate version ≠ tag | move the tag to the right commit / align `voisu-app` version with the tag |
 | a `smoke` leg fails | a real packaging regression for that distro | fix the package; the gate did its job — nothing was published |
 | `publish-apt` fails: "already published with DIFFERENT bytes" | re-tagging the same version with new content | published versions are immutable — bump the version (new tag) |

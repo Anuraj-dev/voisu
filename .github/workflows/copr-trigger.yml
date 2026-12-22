@@ -16,11 +16,30 @@ on:
     tags:
       - 'v*'
 
-# The job reads nothing from the repo and needs no token.
+# The trigger job only lists the public tags and needs no token.
 permissions: {}
 
 jobs:
+  # COPR publishes on its own, outside release.yml, so it needs the same gate.
+  ci-green:
+    name: Require green CI
+    if: ${{ github.event.deleted == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require a passing CI run on the tagged code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: packaging/ci/require-green-ci.sh "$GITHUB_SHA"
+
   trigger:
+    needs: ci-green
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Skip tag deletions (a push event with deleted=true).
@@ -37,6 +56,17 @@ jobs:
           if ! printf '%s' "$TAG_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "ref '$TAG_NAME' is not a vX.Y.Z release tag; nothing to trigger" >&2
             exit 0
+          fi
+          # COPR builds the highest v* tag, not the one that started this run
+          # (packaging/copr/make-srpm.sh). If that is no longer this commit, a
+          # newer push has its own run and its own CI gate; leave COPR to it.
+          # The second pattern is the commit behind an annotated tag.
+          refs="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'refs/tags/v*')"
+          highest="$(sed -nE 's#^.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' <<<"$refs" \
+              | sort -V | tail -n 1)"
+          if ! grep -qxE "$GITHUB_SHA[[:space:]]+refs/tags/${highest}(\^\{\})?" <<<"$refs"; then
+              echo "COPR would build $highest, which this run did not check; not triggering it"
+              exit 0
           fi
           if [ -z "${COPR_WEBHOOK_URL:-}" ]; then
             echo "COPR_WEBHOOK_URL secret is not set" >&2

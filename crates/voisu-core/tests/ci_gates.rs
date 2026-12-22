@@ -95,7 +95,8 @@ fn workflow_step_script(workflow: &str, job: &str, step: &str) -> String {
 fn every_release_attaches_the_linux_version_file() {
     let workflow = fs::read_to_string(workspace_root().join(".github/workflows/release.yml"))
         .expect("release workflow must be readable");
-    // The job that publishes it must not wait on the Windows or macOS builds.
+    // The job that publishes it must not wait on the Windows or macOS builds,
+    // and must not publish a commit whose CI is not green.
     let job = &workflow[workflow
         .find("\n  publish-release:\n")
         .expect("publish job")..];
@@ -103,7 +104,10 @@ fn every_release_attaches_the_linux_version_file() {
         .lines()
         .find(|line| line.trim_start().starts_with("needs:"))
         .expect("publish-release has needs");
-    assert_eq!(needs.trim(), "needs: [validate, smoke-source, smoke]");
+    assert_eq!(
+        needs.trim(),
+        "needs: [validate, ci-green, smoke-source, smoke]"
+    );
     assert!(
         job.contains("VERSION: ${{ needs.validate.outputs.version }}"),
         "the version comes from the validated tag"
