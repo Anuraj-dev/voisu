@@ -12,6 +12,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/windows-app.yml
+      - packaging/ci/already-tested.sh
   pull_request:
     paths:
       - apps/windows/**
@@ -22,6 +23,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/windows-app.yml
+      - packaging/ci/already-tested.sh
 
 env:
   CARGO_TERM_COLOR: always
