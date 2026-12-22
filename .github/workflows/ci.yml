@@ -17,14 +17,89 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Skips the slow jobs when a run already passed on exactly the same files.
+  # Left out below: files no slow job reads. A new file counts until listed.
+  # Format and Advisory always run: they are quick, and advisories change daily.
+  plan:
+    name: Plan (skip what already passed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.tested.outputs.run }}
+      marker: ${{ steps.tested.outputs.marker }}
+      main-marker: ${{ steps.tested.outputs.main-marker }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          packaging/ci/already-tested.sh ci
+          .
+          ':(exclude)apps'
+          ':(exclude)docs/adr'
+          ':(exclude,glob)docs/[!h]*.md'
+          ':(exclude)README.md'
+          ':(exclude)CONTRIBUTING.md'
+          ':(exclude)CODE_OF_CONDUCT.md'
+          ':(exclude)CONTEXT.md'
+          ':(exclude)DESIGN.md'
+          ':(exclude)SECURITY.md'
+          ':(exclude).github/ISSUE_TEMPLATE'
+          ':(exclude).github/readme'
+          ':(exclude).github/workflows/windows-app.yml'
+          ':(exclude).github/workflows/macos-app.yml'
+
+  # Only a run in which every slow job really ran and passed gets here: a
+  # skipped or failed job skips this one too.
+  mark-tested:
+    name: Remember these files passed
+    needs: [plan, test, clippy, doc, windows, msrv]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "$GITHUB_SHA" > tested-commit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.marker }}
+          path: tested-commit
+          retention-days: 14
+          overwrite: true
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.main-marker }}
+          path: tested-commit
+          retention-days: 7
+          overwrite: true
+
   test:
     name: Test gate (workspace + 3x flake gate)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # whisper.cpp is C++, which rust-cache does not keep: ccache does.
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_COMPILERCHECK: content
     steps:
       - uses: actions/checkout@v4
       - name: Install native test dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install --yes ccache libxkbcommon-dev
+      - name: Compiler version for the whisper.cpp cache
+        id: cc
+        run: echo "version=$(c++ -dumpfullversion)" >> "$GITHUB_OUTPUT"
+      - name: Cache compiled whisper.cpp
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: whisper-ccache-${{ runner.os }}-${{ steps.cc.outputs.version }}-${{ hashFiles('crates/voisu-whisper-sys/**') }}
+          restore-keys: whisper-ccache-${{ runner.os }}-${{ steps.cc.outputs.version }}-
       # Floats on @stable; the MSRV job pins 1.92.0. Pin both together.
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -55,9 +130,12 @@ jobs:
         run: |
           bash packaging/tests/hyprland-release-gate.sh
           bash packaging/tests/local-asr-release-gate.sh
+          bash packaging/tests/already-tested.sh
 
   clippy:
     name: Lint gate (clippy -D warnings, default + overlay)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     # libgtk4-layer-shell-dev (required to compile the `overlay` feature)
     # first ships in Ubuntu 25.10 (universe); the 24.04 image that
     # ubuntu-latest points to has only the GTK3 variant — release.yml uses an
@@ -67,6 +145,9 @@ jobs:
     # ubuntu:26.04` (the release.yml pattern).
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    env:
+      # Nothing here links, so the whisper.cpp build would be thrown away.
+      VOISU_WHISPER_SKIP_BUILD: '1'
     steps:
       - uses: actions/checkout@v4
       - name: Install native build dependencies
@@ -202,8 +283,13 @@ jobs:
 
   doc:
     name: Doc gate (rustdoc -D warnings)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # Nothing here links, so the whisper.cpp build would be thrown away.
+      VOISU_WHISPER_SKIP_BUILD: '1'
     steps:
       - uses: actions/checkout@v4
       - name: Install native doc dependencies
@@ -217,6 +303,8 @@ jobs:
 
   windows:
     name: Windows portability gate (voisu-core + voisu-cloud)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     # Only the portable crates: voisu-app is the Linux daemon (pw-record,
     # Unix sockets, secret-tool, libei, portal) and does not build here. The
     # Local worker (voisu-local-asr + whisper.cpp) ships in the Windows app
@@ -245,10 +333,15 @@ jobs:
 
   msrv:
     name: MSRV gate (1.92.0 workspace check)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     # Same native-dependency reason as the clippy job: the overlay check needs
     # libgtk4-layer-shell-dev, which only exists from Ubuntu 26.04 on.
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    env:
+      # Nothing here links, so the whisper.cpp build would be thrown away.
+      VOISU_WHISPER_SKIP_BUILD: '1'
     steps:
       - uses: actions/checkout@v4
       - name: Install native build dependencies

@@ -12,6 +12,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/windows-app.yml
+      - packaging/ci/already-tested.sh
   pull_request:
     paths:
       - apps/windows/**
@@ -22,6 +23,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/windows-app.yml
+      - packaging/ci/already-tested.sh
 
 # A new push to a PR cancels that PR's older run. Every other run gets its own
 # group (run_id), so main and release runs are never cancelled or queued.
@@ -33,8 +35,40 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Skips the build when a run already passed on exactly the same files. Keep
+  # the list in step with the paths above.
+  plan:
+    name: Plan (skip what already passed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.tested.outputs.run }}
+      marker: ${{ steps.tested.outputs.marker }}
+      main-marker: ${{ steps.tested.outputs.main-marker }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          packaging/ci/already-tested.sh windows-app
+          apps/windows
+          crates/voisu-core
+          crates/voisu-cloud
+          crates/voisu-local-asr
+          crates/voisu-whisper-sys
+          Cargo.toml
+          Cargo.lock
+          .github/workflows/windows-app.yml
+          packaging/ci/already-tested.sh
+
   installer:
     name: Windows shell + NSIS installer
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: windows-latest
     timeout-minutes: 75
     defaults:
@@ -89,3 +123,18 @@ jobs:
           name: Voisu-Setup-x64
           path: apps/windows/out/Voisu-Setup-x64.exe
           if-no-files-found: error
+      - run: echo "$GITHUB_SHA" > tested-commit
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.marker }}
+          path: apps/windows/tested-commit
+          retention-days: 14
+          overwrite: true
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.main-marker }}
+          path: apps/windows/tested-commit
+          retention-days: 7
+          overwrite: true

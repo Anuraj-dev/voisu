@@ -38,6 +38,12 @@
 //! (how `apps/windows/stage-local-asr.sh` builds the shipped worker) every
 //! DLL and the shim link the static CRT (`/MT`), so the installed worker
 //! needs no Visual C++ Redistributable. Without it, all of them use `/MD`.
+//!
+//! # Checking without building
+//!
+//! `VOISU_WHISPER_SKIP_BUILD=1` skips the C++ build. `cargo check`, `clippy`
+//! and `doc` never link, so CI sets it for them. Linking anything against this
+//! crate then fails with undefined symbols, so it cannot ship by mistake.
 
 use std::env;
 use std::fs;
@@ -50,6 +56,25 @@ fn main() {
     println!("cargo:rerun-if-changed=CMakeLists.txt");
     println!("cargo:rerun-if-changed=shim.c");
     println!("cargo:rerun-if-changed=whisper.cpp");
+    println!("cargo:rerun-if-env-changed=VOISU_WHISPER_SKIP_BUILD");
+
+    // OUT_DIR is <profile>/build/<crate>-<hash>/out, or
+    // <profile>/build/<crate>/<hash>/out under cargo's newer build-dir
+    // layout (the default from Rust 1.100). Both sit under `build/`.
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let profile = out_dir
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+        .expect("cargo profile dir");
+    // Unit tests read this: their binaries no longer sit in the profile dir.
+    println!(
+        "cargo:rustc-env=VOISU_WHISPER_RUNTIME_DIR={}",
+        profile.display()
+    );
+    if env::var("VOISU_WHISPER_SKIP_BUILD").as_deref() == Ok("1") {
+        return;
+    }
 
     let vulkan = env::var_os("CARGO_FEATURE_VULKAN").is_some();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -137,20 +162,6 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
     }
 
-    // OUT_DIR is <profile>/build/<crate>-<hash>/out, or
-    // <profile>/build/<crate>/<hash>/out under cargo's newer build-dir
-    // layout (the default from Rust 1.100). Both sit under `build/`.
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let profile = out_dir
-        .ancestors()
-        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
-        .and_then(Path::parent)
-        .expect("cargo profile dir");
-    // Unit tests read this: their binaries no longer sit in the profile dir.
-    println!(
-        "cargo:rustc-env=VOISU_WHISPER_RUNTIME_DIR={}",
-        profile.display()
-    );
     for dest in [profile.to_path_buf(), profile.join("deps")] {
         fs::create_dir_all(&dest).expect("create runtime dir");
         for source in &runtime {
