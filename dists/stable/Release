@@ -1,9 +1,9 @@
 Architectures: amd64
 Codename: stable
 Components: main
-Date: Mon, 21 Dec 2026 19:02:57 +0000
+Date: Mon, 28 Dec 2026 13:17:21 +0000
 Acquire-By-Hash: yes
-Valid-Until: Wed, 20 Jan 2027 19:02:57 +0000
+Valid-Until: Wed, 27 Jan 2027 13:17:21 +0000
 Description: Voisu apt repository
 Label: Voisu
 Origin: Voisu
