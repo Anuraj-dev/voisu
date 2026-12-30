@@ -4,29 +4,29 @@ Hash: SHA512
 Architectures: amd64
 Codename: stable
 Components: main
-Date: Mon, 28 Dec 2026 13:17:21 +0000
+Date: Wed, 30 Dec 2026 10:34:33 +0000
 Acquire-By-Hash: yes
-Valid-Until: Wed, 27 Jan 2027 13:17:21 +0000
+Valid-Until: Fri, 29 Jan 2027 10:34:33 +0000
 Description: Voisu apt repository
 Label: Voisu
 Origin: Voisu
 Suite: stable
 MD5Sum:
- ee4e1b7904595475d5821a423a16a556             3849 main/binary-amd64/Packages
- 8b16cd155cf92045db527252d7491438             1230 main/binary-amd64/Packages.gz
+ a4ad4a7b4acbc88d61955cd68c51e3e7             3849 main/binary-amd64/Packages
+ 798d5c5fe6b56775c3b03cc99fef7e29             1233 main/binary-amd64/Packages.gz
 SHA1:
- 0bdbd208775d9f0e43ff1b52bc3d4357e2f49815             3849 main/binary-amd64/Packages
- 5840078ea233346a1a14f9853058f3b0cf5fbe1c             1230 main/binary-amd64/Packages.gz
+ ccd529fd884a0f93f15d01deb6ceea6a9702466b             3849 main/binary-amd64/Packages
+ 587812612a9e3ff8bbbce5b6cd591c9aa1ee4e0a             1233 main/binary-amd64/Packages.gz
 SHA256:
- 2042161a48c393b4d38bfdaa352a1830599df61551ca1a7e360e03f8e9124ca0             3849 main/binary-amd64/Packages
- 5753dd2572138ccf7fd4f00d914f67bdf37641842a611c8b11acb1aa703bbe8c             1230 main/binary-amd64/Packages.gz
+ be66d5976a1507aa049ad9b1a801a5f0ef361b99362c4bc17e60f14324d62e17             3849 main/binary-amd64/Packages
+ 27debfc6c97c0c726da1b5633e46099f95e59785cd69222332431339b11b7941             1233 main/binary-amd64/Packages.gz
 SHA512:
- 7cc240f409347d6b15fcd8b5bcee7ee9c792125fc732808f0ab68c8a9961dbb9bcf9ac13e214b74c6c642e4c4f5891aad58181de14f48b6ff1804d5fd4011045             3849 main/binary-amd64/Packages
- b97c50373b9663681262f4ef50d32141ca6a75e44b59289d74ba26aacf9710d6e8b397c4ce012faa875a990f13e22b58724d50b44ecbaf6c9e1c192de408f4bc             1230 main/binary-amd64/Packages.gz
+ 55c05e69c8e6bfa9e6d940078427ebae1d835d06cb4149be9a375c77a91d7839848d27d399dea5191f7b0428c4e5cb409d6dd5efb186cc5078bcd1c2a33f3916             3849 main/binary-amd64/Packages
+ 949aa384b3fa1266613d8b2ecadb8037cfb2eeb27129d5ce658858d37abe63d3df3c9a273dddd67d4d4f4eccf08cf780d41c5fe8297045457365ab28facaa853             1233 main/binary-amd64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYKAB0WIQRBSe44aLNrYAdZKWbQi8/cNBJbKAUCazJhYQAKCRDQi8/cNBJb
-KGppAP9I8+YcuH0xNYOio3O+qnqwiAJZGr97+jYGP/HkgFHVLwEAtzNWUuifF+20
-3i/g8V5ap/ejc5UnI5lLDYjxOhXuLgI=
-=FtVJ
+iHUEARYKAB0WIQRBSe44aLNrYAdZKWbQi8/cNBJbKAUCazTeOQAKCRDQi8/cNBJb
+KDWoAQCIaFYGHZ0eoyNwez23gpYBaHN4iCQL+U2o+ZB7TPq3FgEAwEO3uLFnGs1u
+VIGabdxTaviYEA3zBQ0cxG9+IPjZPAw=
+=7dXx
 -----END PGP SIGNATURE-----
