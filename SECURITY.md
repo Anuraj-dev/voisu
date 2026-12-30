@@ -17,11 +17,16 @@ We will acknowledge your report and keep you updated on remediation.
   `$XDG_CONFIG_HOME/voisu/credentials`.
 - **Provider API keys on Windows and macOS** are stored in Credential Manager and
   the Keychain.
-- **Cloud mode** sends data to Groq and Deepgram over TLS. Deepgram receives
+- **Cloud mode** sends data to the services whose keys you save, over TLS:
+  Groq, Deepgram and, with its key, Nari Labs. Deepgram receives
   audio while you record (unless you turn it off, or have no Deepgram key). Groq
   receives the Recording's audio for transcription, and Transcript text for
   reconciliation and cleanup. A Recording past the full-audio limit reaches Groq
   in chunks while you are still recording; otherwise Groq gets it at stop.
+- **With a Nari Labs key**, Nari Labs receives the Recording's audio while you
+  record, in place of Groq. Groq then gets Transcript text only, to settle
+  disagreements and clean up. Nari Labs' terms let it train on de-identified
+  audio, and we found no way to opt out. Remove the key to stop sending it audio.
 - **Local mode** (Linux and Windows, opt-in) transcribes on your computer. The
   Recording's audio and text are not sent to a transcription provider.
 - **Logs and diagnostics are local-only.** Nothing is uploaded unless the user

@@ -1,31 +1,22 @@
 <script>
   import { invoke } from '@tauri-apps/api/core';
-  import { ui, isMac, refresh } from '../state.svelte.js';
+  import { ui, isMac, addNariKey } from '../state.svelte.js';
   import Permissions from '../Permissions.svelte';
   import ErrorLine from '../ErrorLine.svelte';
 
   let now = $state(Date.now());
   let copiedFor = $state(null);
   let error = $state('');
-  let switching = $state(false);
-  let switchError = $state('');
 
-  // Nothing falls back by itself: switching to Accurate is the user's call.
-  const instantFailure = $derived(ui.app.instantFailure);
-
-  async function switchToAccurate() {
-    if (switching) return;
-    switching = true;
-    switchError = '';
+  // Both answers end the notice for good; the backend's state-changed event
+  // rereads it.
+  async function answerOffer(add) {
+    error = '';
+    if (add) addNariKey();
     try {
-      ui.app.cloudModel = await invoke('set_cloud_model', { model: 'accurate', narilabsKey: null });
-      // The failure it answers is settled; the hero stops showing it.
-      if (ui.phase === 'error') ui.phase = 'idle';
-      await refresh();
+      await invoke('dismiss_nari_offer');
     } catch (e) {
-      switchError = e?.message ?? (typeof e === 'string' ? e : 'Could not switch to Accurate.');
-    } finally {
-      switching = false;
+      error = typeof e === 'string' ? e : 'Something went wrong.';
     }
   }
 
@@ -70,27 +61,24 @@
       case 'processing':
         return { tone: 'processing', title: 'Working on your Transcript…', detail: '' };
       case 'error':
-        // An Instant failure has its own line below, with what to do, while
-        // Instant is in use; after that its advice is stale.
+        // A Nari Labs failure has its own line below, with what to do.
         return {
           tone: 'failure',
           title: 'Last dictation failed',
-          detail: ui.app.instantFailureMessages.includes(ui.phaseMessage) ? '' : ui.phaseMessage,
+          detail: ui.app.nariFailureMessages.includes(ui.phaseMessage) ? '' : ui.phaseMessage,
         };
       default:
         return { tone: 'ready', title: 'Ready to dictate', hint: 'ready' };
     }
   });
 
-  // How Voisu transcribes: the Cloud model, or on Windows the Local tier
+  // How Voisu transcribes: Cloud, or on Windows the Local tier
   // and device.
   const transcription = $derived.by(() => {
     const local = ui.app.local;
-    // Just the model's label: "Cloud · Instant" was cut off in the tile.
-    const cloud = ui.app.cloudModels.find((m) => m.id === ui.app.cloudModel)?.label ?? 'Cloud';
-    if (!local) return { value: cloud };
+    if (!local) return { value: 'Cloud' };
     if (local.cloudUntilDownloaded) return { value: 'Cloud until the model finishes' };
-    if (ui.app.mode !== 'local') return { value: cloud };
+    if (ui.app.mode !== 'local') return { value: 'Cloud' };
     // The loaded tier and device once the worker is ready; until then what
     // it is loading.
     const ready = local.engine === 'ready' && local.engineTier;
@@ -135,18 +123,23 @@
   {/if}
 </section>
 
-<!-- Always in the page, so the failure is announced when it appears. -->
-<div class="instant-live" aria-live="polite">
-  {#if instantFailure}
-    <div class="instant-failure">
-      <p class="error"><span aria-hidden="true">✕</span> {instantFailure.message}</p>
-      {#if ui.app.groqSaved && ui.app.deepgramSaved}
-        <button type="button" class="pill" disabled={switching} onclick={switchToAccurate}>
-          {switching ? 'Switching…' : 'Switch to Accurate'}
-        </button>
-      {/if}
+<!-- Always in the page, so either line is announced when it appears. -->
+<div aria-live="polite">
+  {#if ui.app.nariFailure}
+    <div class="nari-line nari-failure">
+      <p class="error"><span aria-hidden="true">✕</span> {ui.app.nariFailure}</p>
     </div>
-    <ErrorLine message={switchError} />
+  {:else if ui.app.nariOffer}
+    <div class="nari-line nari-offer">
+      <span class="offer-text">
+        <strong>{ui.app.nariOffer}</strong>
+        <span class="hint">{ui.app.nariBenefit}</span>
+      </span>
+      <span class="actions">
+        <button type="button" class="pill" onclick={() => answerOffer(true)}>Add key</button>
+        <button type="button" class="link" onclick={() => answerOffer(false)}>Not now</button>
+      </span>
+    </div>
   {/if}
 </div>
 
@@ -229,19 +222,34 @@
       opacity: 0.35;
     }
   }
-  .instant-failure {
+  .nari-line {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
     margin: -4px 0 14px;
     padding: 9px 12px 9px 14px;
-    border: 1px solid color-mix(in srgb, var(--failure) 30%, var(--overlay-2));
+    border: 1px solid;
     border-radius: var(--radius);
+  }
+  .nari-failure {
+    border-color: color-mix(in srgb, var(--failure) 30%, var(--overlay-2));
     background: color-mix(in srgb, var(--failure) 6%, var(--overlay-1));
   }
-  .instant-failure + :global(.error) {
-    margin: -6px 2px 14px;
+  .nari-offer {
+    border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--overlay-1));
+  }
+  .offer-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .nari-offer .actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
   }
   .hero + :global(.permissions) {
     margin-bottom: 14px;

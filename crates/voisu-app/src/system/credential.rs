@@ -16,7 +16,7 @@ pub(super) const CREDENTIAL_CACHE_TTL: Duration = Duration::from_secs(300);
 /// The credential-cache TTL, overridable via `VOISU_TEST_CREDENTIAL_CACHE_TTL_MS`
 /// (0 = never cache, so every load re-reads) so tests can exercise the cache and
 /// its expiry without real waits.
-pub(super) fn credential_cache_ttl() -> Duration {
+pub fn credential_cache_ttl() -> Duration {
     if let Some(ms) = std::env::var("VOISU_TEST_CREDENTIAL_CACHE_TTL_MS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())

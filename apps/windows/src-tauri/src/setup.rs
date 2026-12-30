@@ -6,11 +6,7 @@
 use std::future::Future;
 
 use serde::Serialize;
-use voisu_core::{
-    Credential, INSTANT_KEY_PROMPT, NarilabsFailure, Provider, ProviderKeyStatus, SecretStore,
-};
-
-use crate::settings::CloudModel;
+use voisu_core::{Credential, NarilabsFailure, Provider, ProviderKeyStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -55,7 +51,7 @@ pub fn provider_name(provider: Provider) -> &'static str {
 /// The user-facing reason for a provider's verdict. The Linux headline
 /// points at `voisu setup`, which does not exist here.
 pub fn status_result(provider: Provider, status: ProviderKeyStatus) -> KeyResult {
-    // Instant's copy is shared with Linux.
+    // Nari Labs copy is shared with Linux.
     if provider == Provider::Narilabs {
         return match NarilabsFailure::from_key_status(status) {
             None => KeyResult::new(KeyState::Valid, "Nari Labs accepted this key."),
@@ -86,19 +82,12 @@ pub fn status_result(provider: Provider, status: ProviderKeyStatus) -> KeyResult
     }
 }
 
-/// The keys a cloud model dictates with.
-pub fn required_providers(model: CloudModel) -> &'static [Provider] {
-    match model {
-        CloudModel::Accurate => &[Provider::Groq, Provider::Deepgram],
-        CloudModel::Instant => &[Provider::Narilabs],
-    }
-}
+/// The keys Setup asks for; a Nari Labs key is optional there.
+pub const REQUIRED: &[Provider] = &[Provider::Groq, Provider::Deepgram];
 
-/// Whether every key `model` needs is stored.
-pub fn keys_ready(model: CloudModel, mut has_key: impl FnMut(Provider) -> bool) -> bool {
-    required_providers(model)
-        .iter()
-        .all(|provider| has_key(*provider))
+/// Whether the stored keys can dictate: Groq and Deepgram, or a Nari Labs key.
+pub fn keys_ready(mut has_key: impl FnMut(Provider) -> bool) -> bool {
+    has_key(Provider::Narilabs) || REQUIRED.iter().all(|provider| has_key(*provider))
 }
 
 enum Input {
@@ -146,7 +135,7 @@ pub struct KeyInputs {
     pub deepgram: KeyInput,
     pub narilabs: KeyInput,
     /// Providers that must end up with a passing key, pasted or kept:
-    /// Setup's chosen model's keys. Empty on the API keys page, where only
+    /// [`REQUIRED`] in Setup. Empty on the API keys page, where only
     /// the pasted key counts.
     pub required: &'static [Provider],
 }
@@ -164,7 +153,7 @@ pub struct Evaluation {
 }
 
 impl Evaluation {
-    /// Every involved provider passed, so the chosen model can dictate.
+    /// Every involved provider passed, so they can be stored.
     pub fn all_pass(&self) -> bool {
         [&self.groq, &self.deepgram, &self.narilabs]
             .into_iter()
@@ -228,74 +217,11 @@ where
     evaluation
 }
 
-/// Why the cloud model did not change, for the window to show beside the
-/// chips. `reason` is `needsKey`, `rejected`, `no_credits`, `unreachable`,
-/// `needsKeys` or `save`.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct ModelRefusal {
-    pub reason: &'static str,
-    pub message: String,
-}
-
-impl ModelRefusal {
-    pub fn new(reason: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            reason,
-            message: message.into(),
-        }
-    }
-}
-
 pub const KEY_STORE: &str = if cfg!(target_os = "macos") {
     "The macOS Keychain"
 } else {
     "Windows Credential Manager"
 };
-
-/// Instant's gate: the `pasted` key, else the stored one, must pass a live
-/// check before `commit` switches the model. A pasted key is stored only once
-/// it passes. Any refusal returns before `commit`, so the model is unchanged.
-pub async fn use_instant<F>(
-    store: &mut impl SecretStore,
-    pasted: Option<String>,
-    check: impl FnOnce(Credential) -> F,
-    commit: impl FnOnce() -> Result<(), String>,
-) -> Result<(), ModelRefusal>
-where
-    F: Future<Output = ProviderKeyStatus>,
-{
-    let pasted = pasted.filter(|key| !key.trim().is_empty());
-    let is_new = pasted.is_some();
-    let credential = match pasted {
-        Some(key) => Credential::new(key.trim().to_owned())
-            .map_err(|_| ModelRefusal::new("rejected", "That doesn't look like a key."))?,
-        None => store
-            .load(Provider::Narilabs)
-            .map_err(|_| ModelRefusal::new("needsKey", INSTANT_KEY_PROMPT))?,
-    };
-    let status = check(credential.clone()).await;
-    tracing::info!(?status, "Nari Labs key check");
-    if let Some(failure) = NarilabsFailure::from_key_status(status) {
-        let reason = match failure {
-            NarilabsFailure::Rejected => "rejected",
-            NarilabsFailure::NoCredits => "no_credits",
-            NarilabsFailure::Unreachable => "unreachable",
-        };
-        return Err(ModelRefusal::new(reason, failure.key_check_message()));
-    }
-    if is_new {
-        store
-            .replace(Provider::Narilabs, credential)
-            .map_err(|error| {
-                tracing::error!(diagnostic = error.diagnostic(), "Nari Labs key save failed");
-                ModelRefusal::new(
-                    "save",
-                    format!("{KEY_STORE} refused to save the Nari Labs key."),
-                )
-            })?;
-    }
-    commit().map_err(|message| ModelRefusal::new("save", message))
-}
 
 /// Whether the setup window opens at launch: always on a manual launch, and
 /// on a login launch only when keys are missing.
@@ -307,7 +233,6 @@ pub fn should_open_window(launched_at_login: bool, keys_ready: bool) -> bool {
 mod tests {
     use super::*;
     use std::sync::Mutex;
-    use voisu_core::{BoundaryError, BoundaryKind};
 
     fn key(pasted: Option<&str>, saved: bool) -> KeyInput {
         KeyInput {
@@ -316,13 +241,13 @@ mod tests {
         }
     }
 
-    /// Setup's two-key (Accurate) form.
+    /// Setup's form without the optional Nari Labs key.
     fn inputs(groq: Option<&str>, deepgram: Option<&str>, saved: (bool, bool)) -> KeyInputs {
         KeyInputs {
             groq: key(groq, saved.0),
             deepgram: key(deepgram, saved.1),
             narilabs: KeyInput::default(),
-            required: required_providers(CloudModel::Accurate),
+            required: REQUIRED,
         }
     }
 
@@ -449,7 +374,6 @@ mod tests {
     #[tokio::test]
     async fn api_keys_page_saves_one_pasted_key_and_leaves_the_others_alone() {
         let seen = Mutex::new(Vec::new());
-        // Instant user with no Groq or Deepgram key replaces the Nari key.
         let evaluation = evaluate(
             KeyInputs {
                 groq: KeyInput::default(),
@@ -469,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn nari_key_check_uses_the_shared_instant_copy() {
+    fn nari_key_check_uses_the_shared_copy() {
         let refused = status_result(Provider::Narilabs, ProviderKeyStatus::QuotaExhausted);
         assert_eq!(refused.state, KeyState::Invalid);
         assert_eq!(
@@ -480,15 +404,30 @@ mod tests {
     }
 
     #[test]
-    fn each_cloud_model_is_ready_with_only_its_own_keys() {
+    fn ready_with_groq_and_deepgram_or_a_nari_labs_key() {
         let has = |stored: &'static [Provider]| move |p: Provider| stored.contains(&p);
-        let both = &[Provider::Groq, Provider::Deepgram];
-        let nari = &[Provider::Narilabs];
-        assert!(keys_ready(CloudModel::Accurate, has(both)));
-        assert!(!keys_ready(CloudModel::Accurate, has(&[Provider::Groq])));
-        assert!(!keys_ready(CloudModel::Accurate, has(nari)));
-        assert!(keys_ready(CloudModel::Instant, has(nari)));
-        assert!(!keys_ready(CloudModel::Instant, has(both)));
+        assert!(keys_ready(has(&[Provider::Groq, Provider::Deepgram])));
+        assert!(keys_ready(has(&[Provider::Narilabs])));
+        assert!(!keys_ready(has(&[Provider::Groq])));
+        assert!(!keys_ready(has(&[Provider::Deepgram])));
+    }
+
+    /// Setup's Nari Labs field is optional, but a refused key there still
+    /// saves nothing, so the user sees why.
+    #[tokio::test]
+    async fn setup_checks_a_pasted_nari_key_and_does_not_need_one() {
+        for (pasted, stores) in [(None, 2), (Some("good-n"), 3), (Some("bad-n"), 0)] {
+            let seen = Mutex::new(Vec::new());
+            let evaluation = evaluate(
+                KeyInputs {
+                    narilabs: key(pasted, false),
+                    ..inputs(Some("good-g"), Some("good-d"), (false, false))
+                },
+                checker(&seen),
+            )
+            .await;
+            assert_eq!(evaluation.to_store.len(), stores, "{pasted:?}");
+        }
     }
 
     #[test]
@@ -512,107 +451,6 @@ mod tests {
         assert!(should_open_window(false, false));
         assert!(should_open_window(true, false));
         assert!(!should_open_window(true, true));
-    }
-
-    /// A Nari key store holding `stored`, recording what is written.
-    #[derive(Default)]
-    struct FakeStore {
-        stored: Option<&'static str>,
-        refuse_writes: bool,
-        written: Vec<String>,
-    }
-
-    impl SecretStore for FakeStore {
-        fn replace(&mut self, _: Provider, credential: Credential) -> Result<(), BoundaryError> {
-            if self.refuse_writes {
-                return Err(BoundaryError::new(BoundaryKind::SecretStorage, "refused"));
-            }
-            self.written
-                .push(credential.expose_to_boundary().to_owned());
-            Ok(())
-        }
-
-        fn load(&mut self, _: Provider) -> Result<Credential, BoundaryError> {
-            let key = self
-                .stored
-                .ok_or_else(|| BoundaryError::new(BoundaryKind::SecretStorage, "absent"))?;
-            Ok(Credential::new(key.to_owned()).unwrap())
-        }
-    }
-
-    /// Runs the Instant gate with a checker answering `status`; returns the
-    /// refusal reason (if any) and whether the model was committed.
-    async fn gate(
-        store: &mut FakeStore,
-        pasted: Option<&str>,
-        status: ProviderKeyStatus,
-    ) -> (Option<&'static str>, bool) {
-        let mut committed = false;
-        let result = use_instant(
-            store,
-            pasted.map(str::to_owned),
-            |_| std::future::ready(status),
-            || {
-                committed = true;
-                Ok(())
-            },
-        )
-        .await;
-        (result.err().map(|refusal| refusal.reason), committed)
-    }
-
-    #[tokio::test]
-    async fn instant_never_commits_without_a_passing_check() {
-        let failures = [
-            (ProviderKeyStatus::InvalidKey, "rejected"),
-            (ProviderKeyStatus::QuotaExhausted, "no_credits"),
-            (ProviderKeyStatus::RateLimited, "unreachable"),
-            (ProviderKeyStatus::Unreachable, "unreachable"),
-        ];
-        for (status, reason) in failures {
-            for pasted in [Some("nl_new"), None] {
-                let mut store = FakeStore {
-                    stored: Some("nl_saved"),
-                    ..FakeStore::default()
-                };
-                let outcome = gate(&mut store, pasted, status).await;
-                assert_eq!(outcome, (Some(reason), false), "{status:?} {pasted:?}");
-                assert!(store.written.is_empty(), "a failing key is never stored");
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn instant_without_any_key_asks_for_one() {
-        let mut store = FakeStore::default();
-        let outcome = gate(&mut store, Some("  "), ProviderKeyStatus::Valid).await;
-        assert_eq!(outcome, (Some("needsKey"), false));
-    }
-
-    #[tokio::test]
-    async fn instant_does_not_commit_when_the_pasted_key_cannot_be_stored() {
-        let mut store = FakeStore {
-            refuse_writes: true,
-            ..FakeStore::default()
-        };
-        let outcome = gate(&mut store, Some("nl_new"), ProviderKeyStatus::Valid).await;
-        assert_eq!(outcome, (Some("save"), false));
-    }
-
-    #[tokio::test]
-    async fn instant_commits_a_passing_key_and_stores_only_a_pasted_one() {
-        let mut store = FakeStore {
-            stored: Some("nl_saved"),
-            ..FakeStore::default()
-        };
-        assert_eq!(
-            gate(&mut store, None, ProviderKeyStatus::Valid).await,
-            (None, true)
-        );
-        assert!(store.written.is_empty());
-        let outcome = gate(&mut store, Some(" nl_new "), ProviderKeyStatus::Valid).await;
-        assert_eq!(outcome, (None, true));
-        assert_eq!(store.written, ["nl_new"]);
     }
 
     #[test]

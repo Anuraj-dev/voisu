@@ -81,7 +81,7 @@ pub fn dpr_source_context(
         .collect();
     let selected = available
         .iter()
-        .find(|source| source.provider == Provider::Groq)
+        .find(|source| source.provider != Provider::Deepgram)
         .copied()
         .or_else(|| available.first().copied())?;
     let selected_provider = selected.provider;

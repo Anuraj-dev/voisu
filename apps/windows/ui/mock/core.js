@@ -26,7 +26,7 @@ const SCREENS = [
   'hook-down',
   // A pending update whose manifest carried notes.
   'update',
-  // Just updated from 1.5.0: the What's new dialog opens, with Try Instant.
+  // Just updated from 1.7.0: the What's new dialog opens, with Add key.
   'updated',
   'star',
   'star-closed',
@@ -36,47 +36,41 @@ const SCREENS = [
   'replace-key',
   // Dictation with the overlay in move mode.
   'overlay-moving',
-  // Instant: Dictation's key field; mid-check; a refused key; switched.
-  // `instant-failed` is Home after a failed Instant Recording
-  // (`&failure=rejected|no_credits|unreachable`; `&keys=nari` drops
-  // Accurate's keys). `setup-instant` is Setup's one-key path; with
-  // `&nari=wrong` a saved Nari key fails its check there.
-  'instant-key',
-  'instant-checking',
-  'instant-refused',
-  'instant-on',
-  'try-instant',
-  'instant-failed',
-  'setup-instant',
+  // Home with the one-time Nari Labs offer; API keys with its field open;
+  // Home after Nari Labs failed (`&failure=rejected|no_credits|unreachable`;
+  // `&keys=nari` leaves no Deepgram key, so nothing was delivered).
+  'nari-offer',
+  'nari-key',
+  'nari-failed',
 ];
 if (!SCREENS.includes(screen)) console.warn(`unknown ?screen=${asked}; try ${SCREENS.join(', ')}`);
 const pending = screen === 'update' || screen === 'whats-new-pending';
 
 const inSetup = screen.startsWith('setup');
-const accurateKeys = !inSetup && params.get('keys') !== 'nari';
+const cloudKeys = !inSetup && params.get('keys') !== 'nari';
 const failure = params.get('failure') ?? 'rejected';
 // The runtime failure copy, as voisu_core::NarilabsFailure sends it.
 const FAILURES = {
-  rejected: 'Nari Labs refused your key. Replace it, or switch to Accurate.',
-  no_credits: 'Nari Labs credits ran out. Top up, or switch to Accurate.',
-  unreachable: "Couldn't reach Nari Labs. Try again, or switch to Accurate.",
+  rejected: 'Nari Labs refused your key. Replace it in Settings.',
+  no_credits: 'Nari Labs credits ran out. Top up at app.narilabs.com.',
+  unreachable: "Couldn't reach Nari Labs. Try again.",
 };
-const INSTANT_KEY_PROMPT = 'Instant needs a Nari Labs key. Get one at app.narilabs.com/keys';
+const FALLBACKS = {
+  rejected: 'Nari Labs refused your key, so Voisu used Deepgram alone.',
+  no_credits: 'Nari Labs credits ran out, so Voisu used Deepgram alone.',
+  unreachable: "Couldn't reach Nari Labs, so Voisu used Deepgram alone.",
+};
 const state = {
-  groqSaved: accurateKeys || screen === 'setup-partial',
-  deepgramSaved: accurateKeys,
-  narilabsSaved: screen === 'instant-failed' || params.has('nari'),
-  cloudModel: screen === 'instant-failed' ? 'instant' : 'accurate',
+  groqSaved: cloudKeys || screen === 'setup-partial',
+  deepgramSaved: cloudKeys,
+  narilabsSaved: screen === 'nari-failed' || params.has('nari'),
   // As voisu_core words them.
-  cloudModels: [
-    { id: 'accurate', label: 'Accurate', subtitle: 'Groq + Deepgram, with Intent Reconstruction. Best accuracy. Two free keys.' },
-    { id: 'instant', label: 'Instant', subtitle: 'Nari Labs. Text in about 0.4 s. Misses more names and jargon. One key.' },
-  ],
-  instantKeyPrompt: INSTANT_KEY_PROMPT,
-  instantFailure: screen === 'instant-failed' ? { reason: failure, message: FAILURES[failure] } : null,
-  instantFailureMessages: Object.values(FAILURES),
+  nariBenefit: 'Add it and Cloud switches to Nari Labs + Deepgram. $0.06 per audio hour.',
+  nariOffer: screen === 'nari-offer' || screen === 'nari-key' ? 'Cloud now makes fewer mistakes with a Nari Labs key.' : null,
+  nariFailure: screen === 'nari-failed' ? (cloudKeys ? FALLBACKS : FAILURES)[failure] : null,
+  nariFailureMessages: Object.values(FAILURES),
   autostart: true,
-  version: '1.7.0',
+  version: '1.9.0',
   autoPaste: true,
   overlayPosition: null,
   overlayMoving: false,
@@ -108,7 +102,7 @@ const state = {
         inputMonitoring: screen !== 'hook-down',
       }
     : null,
-  updateVersion: pending ? '1.6.1' : null,
+  updateVersion: pending ? '1.9.1' : null,
   updateNotes: pending
     ? [
         { kind: 'new', text: 'Pick a microphone in Dictation settings.' },
@@ -116,8 +110,8 @@ const state = {
         { kind: 'fixed', text: 'Paste no longer drops the first letter in some terminals.', platforms: ['windows'] },
       ]
     : null,
-  // A fresh install has seen nothing; `updated` last saw 1.5.0.
-  seenVersion: inSetup ? null : screen === 'updated' ? '1.5.0' : '1.7.0',
+  // A fresh install has seen nothing; `updated` last saw 1.7.0.
+  seenVersion: inSetup ? null : screen === 'updated' ? '1.7.0' : '1.9.0',
   starPrompt: true,
   // `star` shows the banner; `star-closed` is after its × (Settings still
   // carries the Support card, as on every screen).
@@ -194,11 +188,6 @@ const transcript = inSetup
 const NAMES = { groq: 'Groq', deepgram: 'Deepgram', narilabs: 'Nari Labs' };
 const name = (provider) => NAMES[provider];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// A Nari key's live check: `wrong` is refused, `slow` checks for a minute.
-const nariCheck = async (key) => {
-  await sleep(key.includes('slow') ? 60_000 : 600);
-  return key.includes('wrong') ? { reason: 'rejected', message: 'Nari Labs refused this key.' } : null;
-};
 const check = (provider, key, saved) => {
   if (key == null) return saved ? { state: 'kept', message: 'Keeping your saved key.' } : { state: 'missing', message: `Paste a ${name(provider)} key.` };
   return key.includes('wrong')
@@ -325,44 +314,27 @@ const COMMANDS = {
   reset_overlay_position: () => (state.overlayPosition = null),
   set_autostart: ({ enabled }) => (state.autostart = enabled),
   set_boost_words: ({ words }) => (state.boostWords = [...new Set(words.map((w) => w.trim()).filter(Boolean))]),
-  // As the backend: Setup's Instant goes through set_cloud_model; Setup's
-  // Accurate needs both keys; API keys checks only the pasted one.
-  save_keys: async ({ groq, deepgram, narilabs, cloudModel }) => {
-    if (cloudModel === 'instant') {
-      const refusal = await COMMANDS.set_cloud_model({ model: 'instant', narilabsKey: narilabs }).then(() => null, (e) => e);
-      const result = refusal ? { state: 'invalid', message: refusal.message } : { state: 'valid', message: 'Nari Labs accepted this key.' };
-      return { saved: !refusal, groq: null, deepgram: null, narilabs: result };
-    }
+  // As the backend: Setup needs Groq and Deepgram; API keys checks only the
+  // pasted one.
+  save_keys: async ({ groq, deepgram, narilabs, setup }) => {
     await sleep(600);
     const pasted = { groq, deepgram, narilabs };
     const res = { groq: null, deepgram: null, narilabs: null };
     for (const id of Object.keys(pasted)) {
-      if (cloudModel === 'accurate' ? id !== 'narilabs' : pasted[id] != null) res[id] = check(id, pasted[id], state[`${id}Saved`]);
+      if ((setup && id !== 'narilabs') || pasted[id] != null) res[id] = check(id, pasted[id], state[`${id}Saved`]);
     }
     res.saved = Object.values(res).every((r) => !r || r.state === 'valid' || r.state === 'kept');
     if (res.saved) {
       for (const id of Object.keys(pasted)) if (pasted[id] != null) state[`${id}Saved`] = true;
-      if (cloudModel) state.cloudModel = cloudModel;
+      if (setup || narilabs) state.nariOffer = null;
+      if (narilabs) state.nariFailure = null;
       emit('state-changed', null);
     }
     return res;
   },
-  // Rejects with { reason, message }, as the backend does.
-  set_cloud_model: async ({ model, narilabsKey }) => {
-    if (model === 'accurate' && !(state.groqSaved && state.deepgramSaved)) {
-      throw { reason: 'needsKeys', message: 'Accurate needs your Groq and Deepgram keys. Add them in API keys.' };
-    }
-    if (model === 'instant') {
-      const key = narilabsKey?.trim() || (state.narilabsSaved ? `nl_${params.get('nari') ?? 'saved'}_key` : '');
-      if (!key) throw { reason: 'needsKey', message: INSTANT_KEY_PROMPT };
-      const refusal = await nariCheck(key);
-      if (refusal) throw refusal;
-      state.narilabsSaved = true;
-    }
-    state.cloudModel = model;
-    state.instantFailure = null;
+  dismiss_nari_offer: () => {
+    state.nariOffer = null;
     emit('state-changed', null);
-    return model;
   },
   open_key_page: ({ provider }) => console.info('mock: open key page', provider),
   open_guide: () => console.info('mock: open guide'),
@@ -446,23 +418,11 @@ async function drive() {
   } else if (screen === 'replace-key') {
     await open('keys');
     (await until(() => $('button[aria-label="Replace Groq key"]'))).click();
-  } else if (screen === 'try-instant') {
-    await open('whats-new');
-    (await until(() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Try Instant'))).click();
-  } else if (screen.startsWith('instant-') && screen !== 'instant-failed') {
-    await open('dictation');
-    const chip = await until(() => [...document.querySelectorAll('.chip')].find((b) => b.textContent.trim() === 'Instant'));
-    chip.click();
-    const KEYS = { 'instant-checking': 'nl_slow_key', 'instant-refused': 'nl_wrong_key', 'instant-on': 'nl_example_key' };
-    if (KEYS[screen]) {
-      type(await until(() => $('#instant-key')), KEYS[screen]);
-      $('.instant-key button[type="submit"]').click();
-    }
-  } else if (screen === 'instant-failed') {
+  } else if (screen === 'nari-key') {
+    (await until(() => [...document.querySelectorAll('.nari-offer button')].find((b) => b.textContent.trim() === 'Add key'))).click();
+  } else if (screen === 'nari-failed' && !cloudKeys) {
     await until(() => hasListener('recording-state'));
     emit('recording-state', { state: 'error', message: FAILURES[failure] });
-  } else if (screen === 'setup-instant') {
-    (await until(() => $('.swap'))).click();
   }
 }
 // The overlay page has its own driver.

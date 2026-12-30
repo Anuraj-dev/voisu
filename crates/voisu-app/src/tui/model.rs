@@ -116,8 +116,6 @@ pub struct SettingsSnapshot {
     pub rendering: RenderingPolicy,
     pub tone: WritingTone,
     pub deepgram: bool,
-    /// The Cloud model: Accurate (Groq and Deepgram) or Instant (Nari Labs).
-    pub cloud_model: crate::config::CloudModel,
     /// How long an idle Local worker keeps its model loaded; `None` = never.
     pub local_idle_unload: Option<Duration>,
     /// Where the whisper.cpp Local model runs.
@@ -134,12 +132,9 @@ pub struct SettingsSnapshot {
     /// The star prompt line shows on Home: threshold met, setting on, not
     /// answered, and not hidden by a close.
     pub star_line: bool,
-    /// The one-time Instant introduction is due on Home: Cloud engine,
-    /// Accurate model, never set up or dismissed.
-    pub instant_notice: bool,
-    /// Groq, or Deepgram while it is on, has a stored key, so Accurate can
-    /// take over from a failing Instant. Read only while the model is Instant.
-    pub accurate_keys: bool,
+    /// The one-time Nari Labs offer is due on Home: Cloud engine, no Nari Labs
+    /// key, never answered.
+    pub nari_notice: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -148,24 +143,24 @@ pub struct HistoryItem {
     pub transcript: Option<String>,
     pub failure: Option<String>,
     pub providers: String,
-    /// The Nari Labs error this Recording failed with, if it did.
+    /// Why Nari Labs failed in this Recording, if it did. With a Transcript,
+    /// Deepgram delivered it alone.
     pub nari_failure: Option<voisu_core::NarilabsFailure>,
 }
 
 /// The one line below the Home rows. Only one shows at a time, the first of
-/// these that applies; `Failure` and `InstantIntro` own `↵` and yield to a
+/// these that applies; `Failure` and `NariOffer` own `↵` and yield to a
 /// hero fix, which owns it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HomeNotice {
-    /// The latest Recording failed with a Nari Labs error. `↵` switches to
-    /// Accurate when `can_switch`: its keys are stored (Groq, or Deepgram
-    /// while it is on).
+    /// Nari Labs failed in the latest Recording; `delivered` when Deepgram's
+    /// text still went out. `↵` replaces a refused key.
     Failure {
         failure: voisu_core::NarilabsFailure,
-        can_switch: bool,
+        delivered: bool,
     },
-    /// The one-time Instant introduction: `↵` sets it up, `x` dismisses it.
-    InstantIntro,
+    /// The one-time Nari Labs offer: `↵` asks for the key, `x` dismisses it.
+    NariOffer,
     Update,
     Star,
 }
@@ -212,10 +207,6 @@ pub enum Reply {
         kind: Tone,
         text: String,
     },
-    /// Switching to Instant found no usable stored Nari Labs key: none, or one
-    /// that failed its check (`Some`). The model opens the key prompt, naming
-    /// that failure; nothing is committed yet.
-    InstantNeedsKey(Option<NarilabsFailure>),
     ServiceDone {
         kind: Tone,
         text: String,
@@ -279,21 +270,13 @@ pub enum Job {
     },
     SetUpdateCheck(bool),
     SetStarPrompt(bool),
-    SetCloudModel(crate::config::CloudModel),
-    /// Switches to Instant, but only once the stored Nari Labs key passes a
-    /// live check. Without a stored key it replies [`Reply::InstantNeedsKey`].
-    UseInstant,
-    /// Checks a Nari Labs key, stores it, and only then switches to Instant.
-    SaveInstantKey {
-        credential: Credential,
-    },
     /// Opens the repository page and ends the star nudge for good.
     Star,
     /// Closes the Home star line (30 days the first time, for good after).
     CloseStar,
-    /// Records that the Instant introduction was answered, so Home never
-    /// shows it again.
-    DismissInstantNotice,
+    /// Records that the Nari Labs offer was answered, so Home never shows it
+    /// again.
+    DismissNariNotice,
     SetEngine {
         mode: AsrMode,
         /// The daemon's own word that Local is Ready.
@@ -316,8 +299,6 @@ impl Job {
             self,
             Job::Doctor
                 | Job::SaveKey { .. }
-                | Job::UseInstant
-                | Job::SaveInstantKey { .. }
                 | Job::Service(_)
                 | Job::Star
                 | Job::SetLocalModel { .. }
@@ -349,12 +330,9 @@ impl fmt::Debug for Job {
             }
             Job::SetUpdateCheck(on) => write!(f, "SetUpdateCheck({on})"),
             Job::SetStarPrompt(on) => write!(f, "SetStarPrompt({on})"),
-            Job::SetCloudModel(model) => write!(f, "SetCloudModel({model:?})"),
-            Job::UseInstant => f.write_str("UseInstant"),
-            Job::SaveInstantKey { .. } => f.write_str("SaveInstantKey(<redacted>)"),
             Job::Star => f.write_str("Star"),
             Job::CloseStar => f.write_str("CloseStar"),
-            Job::DismissInstantNotice => f.write_str("DismissInstantNotice"),
+            Job::DismissNariNotice => f.write_str("DismissNariNotice"),
             Job::SetEngine { mode, local_ready } => write!(f, "SetEngine({mode:?}, {local_ready})"),
             Job::AddTerm(term) => write!(f, "AddTerm({term:?})"),
             Job::RemoveTerm(term) => write!(f, "RemoveTerm({term:?})"),
@@ -437,9 +415,6 @@ impl fmt::Debug for PromptText {
 pub enum Prompt {
     AddTerm(PromptText),
     Key(Provider, PromptText),
-    /// The Nari Labs key a switch to Instant waits on, and why the stored one
-    /// failed, if it did. Saving a key that passes its check commits Instant.
-    InstantKey(PromptText, Option<NarilabsFailure>),
     ConfirmRemove(String),
     /// Agree to download the Local model that `model` needs.
     ConfirmDownload {
@@ -668,7 +643,6 @@ pub enum SettingsRow {
     Deepgram,
     GroqKey,
     DeepgramKey,
-    CloudModel,
     NarilabsKey,
     TriggerKey,
     LocalUnload,
@@ -716,7 +690,6 @@ pub const SECTIONS: [Section; 5] = [
             SettingsRow::DeepgramKey,
             SettingsRow::Deepgram,
             SettingsRow::NarilabsKey,
-            SettingsRow::CloudModel,
         ],
     },
     Section {
@@ -740,8 +713,8 @@ pub const SECTIONS: [Section; 5] = [
 
 impl SettingsRow {
     /// Every row in [`SECTIONS`] order, headings left out.
-    pub const ALL: [SettingsRow; 19] = {
-        let mut all = [SettingsRow::Engine; 19];
+    pub const ALL: [SettingsRow; 18] = {
+        let mut all = [SettingsRow::Engine; 18];
         let mut filled = 0;
         let mut section = 0;
         while section < SECTIONS.len() {
@@ -769,7 +742,6 @@ impl SettingsRow {
             SettingsRow::Deepgram => "Deepgram",
             SettingsRow::GroqKey => "Groq key",
             SettingsRow::DeepgramKey => "Deepgram key",
-            SettingsRow::CloudModel => "Cloud model",
             SettingsRow::NarilabsKey => "Nari Labs key",
             SettingsRow::TriggerKey => "Trigger Key",
             SettingsRow::LocalUnload => "Local unload",
@@ -823,8 +795,8 @@ impl SettingsRow {
                 "Where the on-screen pill sits. Move lets you drag it anywhere on screen."
             }
             SettingsRow::Deepgram => {
-                "Uses Deepgram alongside Groq for better accuracy on technical \
-                 words. Off uses Groq alone."
+                "Uses Deepgram alongside Nari Labs or Groq for better accuracy on \
+                 technical words."
             }
             SettingsRow::GroqKey => {
                 "Your Groq key. Press ↵ to enter a new one; it is checked before it is saved."
@@ -832,12 +804,7 @@ impl SettingsRow {
             SettingsRow::DeepgramKey => {
                 "Your Deepgram key. Press ↵ to enter a new one; it is checked before it is saved."
             }
-            SettingsRow::CloudModel => {
-                "Accurate uses Groq and Deepgram with Intent Reconstruction. Instant uses Nari Labs alone: faster, misses more names."
-            }
-            SettingsRow::NarilabsKey => {
-                "Your Nari Labs key. Press ↵ to enter a new one; it is checked before it is saved."
-            }
+            SettingsRow::NarilabsKey => voisu_core::NARILABS_KEY_BENEFIT,
             SettingsRow::TriggerKey => {
                 "The shortcut that starts and stops a Recording. You can't change it here."
             }
@@ -891,7 +858,7 @@ pub struct App {
     pub toast: Option<Toast>,
     pub key_in_check: Option<Provider>,
     /// Failed Recordings up to this time are fixed: a Nari Labs key was saved
-    /// or Instant was switched on after them, so Home stops reporting them.
+    /// after them, so Home stops reporting them.
     nari_fixed_ms: u64,
     pub service_busy: Option<ServiceVerb>,
     /// Whether the service call in flight, if it succeeds, starts a daemon that
@@ -1018,11 +985,10 @@ impl App {
         self.home_notice() == Some(HomeNotice::Star)
     }
 
-    /// The single notice line on Home, by precedence: a failed Instant
-    /// Recording, the Instant introduction, an available update, the star
+    /// The single notice line on Home, by precedence: a Nari Labs
+    /// failure, the Nari Labs offer, an available update, the star
     /// prompt. The first two own `↵`, so they wait while a hero fix does.
     pub fn home_notice(&self) -> Option<HomeNotice> {
-        use crate::config::CloudModel;
         if self.checks_open {
             return None;
         }
@@ -1030,18 +996,16 @@ impl App {
         let cloud = settings.engine == AsrMode::Cloud;
         if cloud && self.fix().is_none() {
             let latest = self.history.as_ref().and_then(|items| items.first());
-            if settings.cloud_model == CloudModel::Instant
-                && let Some(failure) = latest
-                    .filter(|item| item.recorded_at_ms > self.nari_fixed_ms)
-                    .and_then(|item| item.nari_failure)
+            if let Some(item) = latest.filter(|item| item.recorded_at_ms > self.nari_fixed_ms)
+                && let Some(failure) = item.nari_failure
             {
                 return Some(HomeNotice::Failure {
                     failure,
-                    can_switch: settings.accurate_keys,
+                    delivered: item.transcript.is_some(),
                 });
             }
-            if settings.instant_notice {
-                return Some(HomeNotice::InstantIntro);
+            if settings.nari_notice {
+                return Some(HomeNotice::NariOffer);
             }
         }
         if self.update_available.is_some() {
@@ -1054,9 +1018,10 @@ impl App {
     fn notice_enter(&self) -> Option<&'static str> {
         match self.home_notice()? {
             HomeNotice::Failure {
-                can_switch: true, ..
-            } => Some("Switch to Accurate"),
-            HomeNotice::InstantIntro => Some("Set up"),
+                failure: NarilabsFailure::Rejected,
+                ..
+            } => Some("Replace key"),
+            HomeNotice::NariOffer => Some("Add key"),
             _ => None,
         }
     }
@@ -1073,7 +1038,7 @@ impl App {
                 checks: self.checks_open,
                 restart: self.can_restart(),
                 star: self.star_line(),
-                intro: self.home_notice() == Some(HomeNotice::InstantIntro),
+                intro: self.home_notice() == Some(HomeNotice::NariOffer),
             },
             Tab::History => Context::History {
                 has_records: self.history.as_ref().is_some_and(|items| !items.is_empty()),
@@ -1100,7 +1065,7 @@ impl App {
         } else if let Some(prompt) = &self.prompt {
             match prompt {
                 Prompt::AddTerm(_) => Context::AddTermPrompt,
-                Prompt::Key(..) | Prompt::InstantKey(..) => Context::KeyPrompt,
+                Prompt::Key(..) => Context::KeyPrompt,
                 Prompt::ConfirmRemove(_) => Context::ConfirmPrompt { yes: "remove" },
                 Prompt::ConfirmDownload { .. } => Context::ConfirmPrompt { yes: "download" },
                 Prompt::Choice { .. } => Context::ChoicePrompt,
@@ -1320,9 +1285,6 @@ impl App {
             SettingsRow::StarPrompt => self.settings.map_or_else(loading, |settings| {
                 plain(if settings.star_prompt { "On" } else { "Off" }.to_owned())
             }),
-            SettingsRow::CloudModel => self.settings.map_or_else(loading, |settings| {
-                plain(settings.cloud_model.label().to_owned())
-            }),
             SettingsRow::NarilabsKey => self.key_value(Provider::Narilabs),
             SettingsRow::GroqKey => self.key_value(Provider::Groq),
             SettingsRow::DeepgramKey => self.key_value(Provider::Deepgram),
@@ -1343,12 +1305,10 @@ impl App {
     /// description. Only Local model has one: the model that runs, the GPU
     /// hint, and the warning for Accurate on the CPU.
     pub fn setting_note(&self, row: SettingsRow) -> Option<(String, Tone)> {
-        if let (SettingsRow::CloudModel, Some(Prompt::InstantKey(_, failure))) = (row, &self.prompt)
+        if row == SettingsRow::NarilabsKey
+            && matches!(self.prompt, Some(Prompt::Key(Provider::Narilabs, _)))
         {
-            return Some(match failure {
-                Some(failure) => (failure.key_check_message().to_owned(), Tone::Failure),
-                None => (voisu_core::INSTANT_KEY_PROMPT.to_owned(), Tone::Caution),
-            });
+            return Some((voisu_core::NARILABS_KEY_PROMPT.to_owned(), Tone::Caution));
         }
         if row != SettingsRow::LocalModel {
             return None;
@@ -1597,12 +1557,6 @@ impl App {
                 }
             }
             Reply::Settings(settings) => {
-                if self.settings.is_some_and(|old| {
-                    old.cloud_model != settings.cloud_model
-                        && settings.cloud_model == crate::config::CloudModel::Instant
-                }) {
-                    self.mark_nari_fixed();
-                }
                 self.dirty |= self.settings != Some(settings);
                 self.settings = Some(settings);
             }
@@ -1654,14 +1608,9 @@ impl App {
                 }
                 self.key_in_check = None;
                 self.show(kind, text);
+                // A saved Nari Labs key also ends its offer on Home.
+                effects.push(Effect::Job(Job::LoadSettings));
                 self.request_doctor(effects);
-            }
-            Reply::InstantNeedsKey(failure) => {
-                if self.prompt.is_none() {
-                    self.prompt = Some(Prompt::InstantKey(PromptText::default(), failure));
-                }
-                self.toast = None;
-                self.dirty = true;
             }
             Reply::LocalModelConsent {
                 model,
@@ -1824,7 +1773,7 @@ impl App {
                     }));
                 }
             }
-            Action::DismissNotice => self.dismiss_instant_notice(effects),
+            Action::DismissNotice => self.dismiss_nari_notice(effects),
             Action::Confirm => match self.prompt.take() {
                 Some(Prompt::ConfirmRemove(term)) => {
                     self.dirty = true;
@@ -1918,38 +1867,30 @@ impl App {
         }
     }
 
-    /// `↵` on Home's notice line: the Instant introduction opens the Cloud
-    /// model row and is answered for good; a failed Instant switches to
-    /// Accurate, but only when its keys are stored.
+    /// `↵` on Home's notice line asks for a Nari Labs key: the first one, which
+    /// also answers the offer for good, or a new one for a refused key.
     fn activate_notice(&mut self, effects: &mut Vec<Effect>) {
-        use crate::config::CloudModel;
         match self.home_notice() {
-            Some(HomeNotice::InstantIntro) => {
-                self.dismiss_instant_notice(effects);
-                self.set_tab(Tab::Settings, effects);
-                self.settings_selected = SettingsRow::ALL
-                    .iter()
-                    .position(|row| *row == SettingsRow::CloudModel)
-                    .unwrap_or(0);
-            }
+            Some(HomeNotice::NariOffer) => self.dismiss_nari_notice(effects),
             Some(HomeNotice::Failure {
-                can_switch: true, ..
-            }) => {
-                if let Some(settings) = &mut self.settings {
-                    settings.cloud_model = CloudModel::Accurate;
-                    self.dirty = true;
-                    effects.push(Effect::Job(Job::SetCloudModel(CloudModel::Accurate)));
-                }
-            }
-            _ => {}
+                failure: NarilabsFailure::Rejected,
+                ..
+            }) => {}
+            _ => return,
         }
+        self.set_tab(Tab::Settings, effects);
+        self.settings_selected = SettingsRow::ALL
+            .iter()
+            .position(|row| *row == SettingsRow::NarilabsKey)
+            .unwrap_or(0);
+        self.activate_setting(effects);
     }
 
-    fn dismiss_instant_notice(&mut self, effects: &mut Vec<Effect>) {
+    fn dismiss_nari_notice(&mut self, effects: &mut Vec<Effect>) {
         if let Some(settings) = &mut self.settings {
-            settings.instant_notice = false;
+            settings.nari_notice = false;
             self.dirty = true;
-            effects.push(Effect::Job(Job::DismissInstantNotice));
+            effects.push(Effect::Job(Job::DismissNariNotice));
         }
     }
 
@@ -2005,7 +1946,6 @@ impl App {
             SettingsRow::DeepgramKey => {
                 self.prompt = Some(Prompt::Key(Provider::Deepgram, PromptText::default()));
             }
-            SettingsRow::CloudModel => self.toggle_cloud_model(effects),
             SettingsRow::NarilabsKey => {
                 self.prompt = Some(Prompt::Key(Provider::Narilabs, PromptText::default()));
             }
@@ -2019,26 +1959,6 @@ impl App {
             }
         }
         self.dirty = true;
-    }
-
-    /// `↵` on Cloud model toggles Accurate and Instant. Accurate commits at
-    /// once. Instant commits only after a Nari Labs key passes a live check,
-    /// so the row keeps showing Accurate until the worker says it switched.
-    fn toggle_cloud_model(&mut self, effects: &mut Vec<Effect>) {
-        use crate::config::CloudModel;
-        let Some(settings) = &mut self.settings else {
-            return;
-        };
-        match settings.cloud_model {
-            CloudModel::Accurate => {
-                self.show(Tone::Plain, "Checking your Nari Labs key…");
-                effects.push(Effect::Job(Job::UseInstant));
-            }
-            CloudModel::Instant => {
-                settings.cloud_model = CloudModel::Accurate;
-                effects.push(Effect::Job(Job::SetCloudModel(CloudModel::Accurate)));
-            }
-        }
     }
 
     /// Which of `row.choices()` is in effect now, once it is known.
@@ -2174,10 +2094,7 @@ impl App {
     }
 
     fn edit_prompt(&mut self, key: KeyEvent) {
-        let (Some(Prompt::AddTerm(text))
-        | Some(Prompt::Key(_, text))
-        | Some(Prompt::InstantKey(text, _))) = &mut self.prompt
-        else {
+        let (Some(Prompt::AddTerm(text)) | Some(Prompt::Key(_, text))) = &mut self.prompt else {
             return;
         };
         if text.edit(key) {
@@ -2210,18 +2127,6 @@ impl App {
                     }
                 }
             }
-            Some(Prompt::InstantKey(text, failure)) => {
-                match Credential::new(text.0.trim().to_owned()) {
-                    Ok(credential) => {
-                        self.key_in_check = Some(Provider::Narilabs);
-                        effects.push(Effect::Job(Job::SaveInstantKey { credential }));
-                    }
-                    Err(_) => {
-                        self.prompt = Some(Prompt::InstantKey(text, failure));
-                        self.show(Tone::Caution, "Enter a key, or press Esc to cancel.");
-                    }
-                }
-            }
             Some(Prompt::Choice { row, picked }) => self.choose(row, picked, effects),
             other => self.prompt = other,
         }
@@ -2243,8 +2148,7 @@ impl App {
         if self.context() != Context::KeyPrompt {
             return;
         }
-        let (Some(Prompt::Key(_, text)) | Some(Prompt::InstantKey(text, _))) = &mut self.prompt
-        else {
+        let Some(Prompt::Key(_, text)) = &mut self.prompt else {
             return;
         };
         text.paste(&pasted);
@@ -2460,7 +2364,6 @@ pub(super) mod test_support {
             rendering: RenderingPolicy::Adaptive,
             tone: WritingTone::Formal,
             deepgram: true,
-            cloud_model: crate::config::CloudModel::Accurate,
             local_idle_unload: crate::config::DEFAULT_LOCAL_IDLE_UNLOAD,
             local_device: crate::config::LocalDevice::Auto,
             local_model: crate::config::LocalModel::Auto,
@@ -2469,8 +2372,7 @@ pub(super) mod test_support {
             update_check: true,
             star_prompt: true,
             star_line: false,
-            instant_notice: false,
-            accurate_keys: false,
+            nari_notice: false,
         }
     }
 
@@ -3998,38 +3900,13 @@ mod tests {
     }
 
     #[test]
-    fn cloud_model_toggles_and_the_nari_labs_key_row_asks_for_a_key() {
-        use crate::config::CloudModel;
+    fn the_nari_labs_key_row_says_what_the_key_does_and_asks_for_it() {
         let mut app = ready_app();
         app.tab = Tab::Settings;
-        assert!(
-            SettingsRow::CloudModel
-                .description()
-                .contains("Instant uses Nari Labs alone")
+        assert_eq!(
+            SettingsRow::NarilabsKey.description(),
+            voisu_core::NARILABS_KEY_BENEFIT
         );
-        select(&mut app, SettingsRow::CloudModel);
-        assert_eq!(app.selected_setting(), SettingsRow::CloudModel);
-        assert_eq!(app.setting_value(SettingsRow::CloudModel).0, "Accurate");
-        // Instant never commits from the row itself: the worker checks first,
-        // so the row still reads Accurate and nothing is written.
-        let effects = press(&mut app, KeyCode::Enter, 0);
-        assert!(
-            matches!(effects.as_slice(), [Effect::Job(Job::UseInstant)]),
-            "{effects:?}"
-        );
-        assert_eq!(app.setting_value(SettingsRow::CloudModel).0, "Accurate");
-        // Accurate needs no key and commits at once.
-        app.settings.as_mut().unwrap().cloud_model = CloudModel::Instant;
-        let effects = press(&mut app, KeyCode::Enter, 0);
-        assert!(
-            matches!(
-                effects.as_slice(),
-                [Effect::Job(Job::SetCloudModel(CloudModel::Accurate))]
-            ),
-            "{effects:?}"
-        );
-        assert_eq!(app.setting_value(SettingsRow::CloudModel).0, "Accurate");
-
         // The key row reads the doctor's row of the same name.
         app.doctor = Some(healthy_rows());
         assert_eq!(app.setting_value(SettingsRow::NarilabsKey).0, "Not checked");
@@ -4046,87 +3923,6 @@ mod tests {
             matches!(app.prompt, Some(Prompt::Key(Provider::Narilabs, _))),
             "{:?}",
             app.prompt
-        );
-    }
-
-    /// Switching to Instant without a readable Nari Labs key opens the key
-    /// prompt with the Instant copy, and only a key that passes its check
-    /// commits. A failed check leaves Accurate in place and says why.
-    #[test]
-    fn instant_commits_only_after_a_key_passes_its_check() {
-        use crate::config::CloudModel;
-        let mut app = ready_app();
-        app.tab = Tab::Settings;
-        select(&mut app, SettingsRow::CloudModel);
-        let _ = press(&mut app, KeyCode::Enter, 0);
-
-        // The worker found no key: prompt, no commit, Instant copy shown.
-        let _ = update(&mut app, Msg::Reply(Reply::InstantNeedsKey(None)), at(1));
-        assert!(matches!(app.prompt, Some(Prompt::InstantKey(..))));
-        assert_eq!(
-            app.setting_note(SettingsRow::CloudModel),
-            Some((voisu_core::INSTANT_KEY_PROMPT.to_owned(), Tone::Caution))
-        );
-        assert_eq!(app.settings.unwrap().cloud_model, CloudModel::Accurate);
-
-        // An empty entry asks again rather than sending anything.
-        let effects = press(&mut app, KeyCode::Enter, 2);
-        assert!(effects.is_empty(), "{effects:?}");
-        assert!(matches!(app.prompt, Some(Prompt::InstantKey(..))));
-
-        // A typed key goes to the instant-saving job, not the plain key save.
-        for letter in "nari".chars() {
-            let _ = press(&mut app, KeyCode::Char(letter), 3);
-        }
-        let effects = press(&mut app, KeyCode::Enter, 4);
-        assert!(
-            matches!(
-                effects.as_slice(),
-                [Effect::Job(Job::SaveInstantKey { .. })]
-            ),
-            "{effects:?}"
-        );
-        assert!(app.prompt.is_none());
-        assert_eq!(app.key_in_check, Some(Provider::Narilabs));
-
-        // A failed check shows its message and the model stays Accurate.
-        let text = voisu_core::NarilabsFailure::Rejected.key_check_message();
-        let reply = Reply::KeyChecked {
-            kind: Tone::Failure,
-            text: text.to_owned(),
-        };
-        let _ = update(&mut app, Msg::Reply(reply), at(5));
-        assert!(app.key_in_check.is_none());
-        assert_eq!(
-            app.toast.as_ref().map(|toast| toast.text.as_str()),
-            Some(text)
-        );
-        assert_eq!(app.settings.unwrap().cloud_model, CloudModel::Accurate);
-    }
-
-    /// A stored key that failed its check opens the prompt naming the failure
-    /// rather than the generic ask, and Esc leaves Accurate with nothing sent.
-    #[test]
-    fn the_instant_key_prompt_names_why_the_stored_key_failed_and_esc_leaves() {
-        let mut app = ready_app();
-        app.tab = Tab::Settings;
-        select(&mut app, SettingsRow::CloudModel);
-        let _ = press(&mut app, KeyCode::Enter, 0);
-        let reply = Reply::InstantNeedsKey(Some(NarilabsFailure::NoCredits));
-        let _ = update(&mut app, Msg::Reply(reply), at(1));
-        assert_eq!(
-            app.setting_note(SettingsRow::CloudModel),
-            Some((
-                NarilabsFailure::NoCredits.key_check_message().to_owned(),
-                Tone::Failure
-            ))
-        );
-        let effects = press(&mut app, KeyCode::Esc, 2);
-        assert!(effects.is_empty(), "{effects:?}");
-        assert!(app.prompt.is_none());
-        assert_eq!(
-            app.settings.unwrap().cloud_model,
-            crate::config::CloudModel::Accurate
         );
     }
 
@@ -4286,7 +4082,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_key_check_reruns_the_doctor_for_the_new_verdict() {
+    fn a_finished_key_check_reloads_settings_and_reruns_the_doctor() {
         let mut app = ready_app();
         app.key_in_check = Some(Provider::Groq);
         assert_eq!(app.setting_value(SettingsRow::GroqKey).0, "Checking…");
@@ -4299,7 +4095,10 @@ mod tests {
             at(0),
         );
         assert!(app.key_in_check.is_none());
-        assert!(matches!(effects.as_slice(), [Effect::Job(Job::Doctor)]));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Job(Job::LoadSettings), Effect::Job(Job::Doctor)]
+        ));
     }
 
     // --- Dictionary --------------------------------------------------------------
@@ -4433,19 +4232,18 @@ mod tests {
         ));
     }
 
-    // --- Home notices: the Instant introduction and a failed Instant ----------------
-
-    use crate::config::CloudModel;
+    // --- Home notices: the Nari Labs offer and a Nari Labs failure ------------------
 
     fn with_settings(app: &mut App, settings: SettingsSnapshot) {
         let _ = update(app, Msg::Reply(Reply::Settings(settings)), at(0));
     }
 
-    /// A failed Recording at `ms`: `failure` says it was Nari Labs's.
-    fn failed_at(ms: u64, failure: Option<NarilabsFailure>) -> HistoryItem {
-        let mut record = item(None, Some("No Transcript. Nari Labs failed"));
+    /// A Recording at `ms` that Nari Labs failed in; `text` is what Deepgram
+    /// still delivered.
+    fn nari_failed(ms: u64, failure: NarilabsFailure, text: Option<&str>) -> HistoryItem {
+        let mut record = item(text, text.is_none().then_some("No Transcript."));
         record.recorded_at_ms += ms;
-        record.nari_failure = failure;
+        record.nari_failure = Some(failure);
         record
     }
 
@@ -4453,86 +4251,69 @@ mod tests {
         let _ = update(app, Msg::Reply(Reply::History(Ok(items))), at(0));
     }
 
-    fn instant_app(accurate_keys: bool) -> App {
+    fn offer_app() -> App {
         let mut app = ready_app();
-        let instant = SettingsSnapshot {
-            cloud_model: CloudModel::Instant,
-            accurate_keys,
+        let offer = SettingsSnapshot {
+            nari_notice: true,
             ..settings()
         };
-        with_settings(&mut app, instant);
-        with_history(
-            &mut app,
-            vec![failed_at(1, Some(NarilabsFailure::NoCredits))],
-        );
-        app
-    }
-
-    fn intro_app() -> App {
-        let mut app = ready_app();
-        let intro = SettingsSnapshot {
-            instant_notice: true,
-            ..settings()
-        };
-        with_settings(&mut app, intro);
+        with_settings(&mut app, offer);
         app
     }
 
     #[test]
-    fn the_instant_introduction_shows_once_and_both_keys_answer_it() {
-        let intro = intro_app();
-        assert_eq!(intro.home_notice(), Some(HomeNotice::InstantIntro));
+    fn the_nari_labs_offer_shows_once_and_both_keys_answer_it() {
+        let offer = offer_app();
+        assert_eq!(offer.home_notice(), Some(HomeNotice::NariOffer));
         assert!(matches!(
-            intro.context(),
+            offer.context(),
             Context::Home {
-                fix: Some("Set up"),
+                fix: Some("Add key"),
                 intro: true,
                 ..
             }
         ));
 
         // x dismisses on Home, records it, and leaves Home where it is.
-        let mut app = intro_app();
+        let mut app = offer_app();
         let effects = press(&mut app, KeyCode::Char('x'), 0);
         assert!(
-            matches!(&effects[..], [Effect::Job(Job::DismissInstantNotice)]),
+            matches!(&effects[..], [Effect::Job(Job::DismissNariNotice)]),
             "{effects:?}"
         );
         assert_eq!((app.tab, app.home_notice()), (Tab::Home, None));
 
-        // Enter records it too, and opens Settings on the Cloud model row.
-        let mut app = intro;
+        // Enter records it too, and asks for the key at once.
+        let mut app = offer;
         let effects = press(&mut app, KeyCode::Enter, 0);
         assert!(
             effects
                 .iter()
-                .any(|effect| matches!(effect, Effect::Job(Job::DismissInstantNotice))),
+                .any(|effect| matches!(effect, Effect::Job(Job::DismissNariNotice))),
             "{effects:?}"
         );
-        assert_eq!(app.selected_setting(), SettingsRow::CloudModel);
+        assert_eq!(app.selected_setting(), SettingsRow::NarilabsKey);
+        assert!(matches!(
+            app.prompt,
+            Some(Prompt::Key(Provider::Narilabs, _))
+        ));
         assert_eq!((app.tab, app.home_notice()), (Tab::Settings, None));
     }
 
     #[test]
-    fn local_and_instant_users_never_see_the_introduction_and_a_hero_fix_holds_it_back() {
-        // The worker computes this false for Local and Instant; a stale true
-        // must still not show without the Cloud engine.
-        for settings in [
-            SettingsSnapshot {
-                engine: AsrMode::Local,
-                instant_notice: true,
-                ..settings()
-            },
-            SettingsSnapshot {
-                cloud_model: CloudModel::Instant,
-                ..settings()
-            },
-        ] {
-            let mut app = ready_app();
-            with_settings(&mut app, settings);
-            assert_eq!(app.home_notice(), None, "{settings:?}");
-        }
-        let mut app = intro_app();
+    fn local_users_never_see_the_offer_and_a_hero_fix_holds_it_back() {
+        // The worker computes this false for Local; a stale true must still
+        // not show without the Cloud engine.
+        let mut app = ready_app();
+        let local = SettingsSnapshot {
+            engine: AsrMode::Local,
+            nari_notice: true,
+            ..settings()
+        };
+        with_settings(&mut app, local);
+        assert_eq!(app.home_notice(), None);
+
+        let mut app = offer_app();
         let _ = update(
             &mut app,
             Msg::Reply(Reply::Status(StatusPoll::Unavailable)),
@@ -4540,32 +4321,24 @@ mod tests {
         );
         assert_eq!(app.fix(), Some(Fix::StartVoisu));
         assert_eq!(app.home_notice(), None);
-        assert!(matches!(
-            app.context(),
-            Context::Home {
-                fix: Some("Start Voisu"),
-                intro: false,
-                ..
-            }
-        ));
     }
 
     #[test]
-    fn one_notice_shows_at_a_time_failure_then_introduction_then_update_then_star() {
-        let mut app = intro_app();
+    fn one_notice_shows_at_a_time_failure_then_offer_then_update_then_star() {
+        let mut app = offer_app();
         let all = SettingsSnapshot {
-            instant_notice: true,
+            nari_notice: true,
             star_line: true,
             ..settings()
         };
         with_settings(&mut app, all);
         let version = Some("9.9.9".to_owned());
         let _ = update(&mut app, Msg::Reply(Reply::UpdateAvailable(version)), at(0));
-        assert_eq!(app.home_notice(), Some(HomeNotice::InstantIntro));
+        assert_eq!(app.home_notice(), Some(HomeNotice::NariOffer));
 
-        // Answering the introduction lets the update line through, then the star.
+        // Answering the offer lets the update line through, then the star.
         let answered = SettingsSnapshot {
-            instant_notice: false,
+            nari_notice: false,
             ..all
         };
         with_settings(&mut app, answered);
@@ -4573,117 +4346,92 @@ mod tests {
         let _ = update(&mut app, Msg::Reply(Reply::UpdateAvailable(None)), at(0));
         assert_eq!(app.home_notice(), Some(HomeNotice::Star));
 
-        // A failed Instant outranks all of them.
-        let failed = SettingsSnapshot {
-            cloud_model: CloudModel::Instant,
-            accurate_keys: true,
-            ..all
-        };
-        with_settings(&mut app, failed);
+        // A Nari Labs failure outranks all of them.
+        with_settings(&mut app, all);
         with_history(
             &mut app,
-            vec![failed_at(1, Some(NarilabsFailure::Rejected))],
+            vec![nari_failed(1, NarilabsFailure::Rejected, None)],
         );
         assert!(matches!(
             app.home_notice(),
             Some(HomeNotice::Failure {
-                can_switch: true,
+                delivered: false,
                 ..
             })
         ));
     }
 
+    /// Only a refused key has something for Enter to do; Deepgram delivering
+    /// alone is still reported.
     #[test]
-    fn enter_on_a_failed_instant_switches_to_accurate_only_with_its_keys() {
-        let mut app = instant_app(true);
-        assert!(matches!(
-            app.context(),
-            Context::Home {
-                fix: Some("Switch to Accurate"),
-                ..
-            }
-        ));
-        let effects = press(&mut app, KeyCode::Enter, 0);
-        assert!(
-            matches!(
-                &effects[..],
-                [Effect::Job(Job::SetCloudModel(CloudModel::Accurate))]
-            ),
-            "{effects:?}"
+    fn enter_on_a_failure_replaces_a_refused_key_and_does_nothing_else() {
+        let mut app = ready_app();
+        with_history(
+            &mut app,
+            vec![nari_failed(1, NarilabsFailure::Rejected, Some("hello"))],
         );
-        assert_eq!(app.settings.unwrap().cloud_model, CloudModel::Accurate);
-        // Now on Accurate the failure line is gone.
-        assert_eq!(app.home_notice(), None);
-
-        // Without its keys the line still says what failed, but Enter does
-        // nothing and the footer offers nothing.
-        let mut app = instant_app(false);
-        assert!(matches!(
+        assert_eq!(
             app.home_notice(),
             Some(HomeNotice::Failure {
-                can_switch: false,
-                ..
+                failure: NarilabsFailure::Rejected,
+                delivered: true,
             })
+        );
+        let _ = press(&mut app, KeyCode::Enter, 0);
+        assert!(matches!(
+            app.prompt,
+            Some(Prompt::Key(Provider::Narilabs, _))
         ));
+
+        let mut app = ready_app();
+        with_history(
+            &mut app,
+            vec![nari_failed(1, NarilabsFailure::NoCredits, None)],
+        );
         assert!(matches!(app.context(), Context::Home { fix: None, .. }));
         assert!(press(&mut app, KeyCode::Enter, 0).is_empty());
-        assert_eq!(app.settings.unwrap().cloud_model, CloudModel::Instant);
+        assert_eq!(app.tab, Tab::Home);
     }
 
-    /// The failure line follows the newest Recording. A saved Nari Labs key, or
-    /// Instant switched on again, ends it for the Recordings so far; a later
-    /// failure brings it back.
+    /// The failure line follows the newest Recording. A saved Nari Labs key
+    /// ends it for the Recordings so far; a later failure brings it back.
     #[test]
     fn the_failure_line_follows_the_newest_recording_until_the_key_is_fixed() {
-        let mut app = instant_app(true);
         let failing = |app: &App| matches!(app.home_notice(), Some(HomeNotice::Failure { .. }));
+        let refused = |ms| vec![nari_failed(ms, NarilabsFailure::Rejected, None)];
+        let save_key = |app: &mut App| {
+            app.key_in_check = Some(Provider::Narilabs);
+            let saved = Reply::KeyChecked {
+                kind: Tone::Success,
+                text: "saved".to_owned(),
+            };
+            let _ = update(app, Msg::Reply(saved), at(1));
+        };
+        let mut app = ready_app();
+        with_history(&mut app, refused(1));
         assert!(failing(&app));
         // A newer Recording that worked clears it.
         with_history(
             &mut app,
             vec![
                 item(Some("hello"), None),
-                failed_at(0, Some(NarilabsFailure::Unreachable)),
+                nari_failed(0, NarilabsFailure::Unreachable, None),
             ],
         );
         assert!(!failing(&app));
 
-        let newer = || vec![failed_at(1, Some(NarilabsFailure::Rejected))];
-        with_history(&mut app, newer());
+        with_history(&mut app, refused(1));
         assert!(failing(&app));
-        app.key_in_check = Some(Provider::Narilabs);
-        let saved = Reply::KeyChecked {
-            kind: Tone::Success,
-            text: "saved".to_owned(),
-        };
-        let _ = update(&mut app, Msg::Reply(saved), at(1));
+        save_key(&mut app);
         assert!(!failing(&app));
-
-        // A failure after the fix shows; so does one that Instant on again ends.
-        with_history(
-            &mut app,
-            vec![failed_at(2, Some(NarilabsFailure::Rejected))],
-        );
+        with_history(&mut app, refused(2));
         assert!(failing(&app));
-        for model in [CloudModel::Accurate, CloudModel::Instant] {
-            let switched = SettingsSnapshot {
-                cloud_model: model,
-                ..settings()
-            };
-            let _ = update(&mut app, Msg::Reply(Reply::Settings(switched)), at(3));
-        }
-        assert!(!failing(&app));
 
         // The fix counts even before the history has loaded.
-        let mut app = instant_app(true);
+        let mut app = ready_app();
         app.history = None;
-        app.key_in_check = Some(Provider::Narilabs);
-        let saved = Reply::KeyChecked {
-            kind: Tone::Success,
-            text: "saved".to_owned(),
-        };
-        let _ = update(&mut app, Msg::Reply(saved), at(1));
-        with_history(&mut app, newer());
+        save_key(&mut app);
+        with_history(&mut app, refused(1));
         assert!(!failing(&app));
     }
 }

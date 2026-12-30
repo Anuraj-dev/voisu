@@ -1,8 +1,8 @@
 // Nari Labs transcript provider: realtime WebSocket transcription with
 // `qwen3-asr`, plus the connect-and-configure key probe.
 //
-// The Instant Cloud model: while `cloud_model = "instant"`, the daemon runs
-// this provider alone in place of Groq and Deepgram. The stream shape mirrors
+// With a Nari Labs key saved it takes Groq's place beside Deepgram, or runs
+// alone when Deepgram is off or has no key. The stream shape mirrors
 // `deepgram.rs`: one long-lived I/O task per Recording, adopted by the
 // cleanup supervisor on drop, redialed only before any audio was delivered.
 

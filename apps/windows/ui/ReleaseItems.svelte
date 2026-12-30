@@ -2,7 +2,7 @@
   // One release's notes: each item with its kind label. Shared by the What's
   // new page and the dialog after an update.
   import { KINDS } from './whats-new.js';
-  import { tryInstant, offerInstant } from './state.svelte.js';
+  import { addNariKey, offerNariKey } from './state.svelte.js';
 
   let { items } = $props();
 
@@ -15,8 +15,8 @@
       <span class="kind {item.kind}">{name(item.kind)}</span>
       <span class="text">
         {item.text}
-        {#if item.action === 'try-instant' && offerInstant()}
-          <button type="button" class="pill try" onclick={tryInstant}>Try Instant</button>
+        {#if item.action === 'add-nari-key' && offerNariKey()}
+          <button type="button" class="pill try" onclick={addNariKey}>Add key</button>
         {/if}
       </span>
     </li>

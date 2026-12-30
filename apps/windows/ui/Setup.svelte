@@ -3,7 +3,7 @@
   import { ui, refresh, keyStoreHint, markVersionSeen } from './state.svelte.js';
   import Permissions from './Permissions.svelte';
   import Logo from './Logo.svelte';
-  import { PROVIDERS, NARILABS, GLYPH, resultClass, openKeyPage, openGuide } from './keys.js';
+  import { PROVIDERS, GLYPH, resultClass, openKeyPage, openGuide } from './keys.js';
 
   // True while this screen must stay up although both keys may be saved:
   // during the check and while "You're set" shows.
@@ -15,28 +15,14 @@
   let values = $state({ groq: '', deepgram: '', narilabs: '' });
   let shown = $state({ groq: false, deepgram: false, narilabs: false });
   let results = $state({ groq: null, deepgram: null, narilabs: null });
-  // A saved key that failed its live check (Instant rechecks a stored Nari
-  // key) reopens its field for a replacement.
-  let retry = $state({ groq: false, deepgram: false, narilabs: false });
-  // Instant asks for one Nari Labs key in place of Accurate's two.
-  let useInstant = $state(ui.app.cloudModel === 'instant');
   let busy = $state(false);
   let done = $state(false);
   let error = $state('');
   let startAtLogin = $state(true);
 
   const saved = $derived({ groq: ui.app.groqSaved, deepgram: ui.app.deepgramSaved, narilabs: ui.app.narilabsSaved });
-  const cards = $derived(useInstant ? [NARILABS] : PROVIDERS);
-  const open = (id) => !saved[id] || retry[id];
-  const unsaved = $derived(cards.filter((p) => !saved[p.id]));
-  // With every key of the model saved (a Nari key from before, say), Save
-  // and start only saves the model.
-  const canSubmit = $derived(!busy && !done && unsaved.every((p) => values[p.id].trim()));
-
-  function swapModel() {
-    useInstant = !useInstant;
-    error = '';
-  }
+  const missing = $derived(PROVIDERS.filter((p) => !p.optional && !saved[p.id]));
+  const canSubmit = $derived(!busy && !done && missing.every((p) => values[p.id].trim()));
 
   // Local mode needs no keys: its download sits on the Dictation page.
   function useLocal() {
@@ -55,16 +41,15 @@
     finishing = true;
     error = '';
     try {
-      // null keeps a key that is already saved, or one this model doesn't use.
-      const pasted = (id) => (cards.some((p) => p.id === id) && open(id) ? values[id].trim() || null : null);
+      // null keeps a key that is already saved, or skips the optional one.
+      const pasted = (id) => values[id].trim() || null;
       const res = await invoke('save_keys', {
         groq: pasted('groq'),
         deepgram: pasted('deepgram'),
         narilabs: pasted('narilabs'),
-        cloudModel: useInstant ? 'instant' : 'accurate',
+        setup: true,
       });
       results = { groq: res.groq, deepgram: res.deepgram, narilabs: res.narilabs };
-      for (const id in retry) retry[id] ||= saved[id] && results[id]?.state === 'invalid';
       if (res.saved) {
         values = { groq: '', deepgram: '', narilabs: '' };
         // Saving keys switches Start at login on by default; this applies
@@ -99,21 +84,17 @@
   <Logo size={44} />
   <header>
     <h1>Set up Voisu</h1>
-    <p class="muted">
-      {useInstant
-        ? 'Instant needs one Nari Labs key.'
-        : 'Voisu needs two free API keys: one from Groq, one from Deepgram.'}
-    </p>
+    <p class="muted">Voisu needs two free API keys: one from Groq, one from Deepgram.</p>
   </header>
   <ol class="outline">
-    {#each cards as p, i (p.id)}
-      <li class:complete={!open(p.id)}>
-        <span class="num" aria-hidden="true">{!open(p.id) ? '✓' : i + 1}</span>
-        <span>{p.name} key{#if !open(p.id)}<span class="sr">, saved</span>{/if}</span>
+    {#each PROVIDERS as p, i (p.id)}
+      <li class:complete={saved[p.id]}>
+        <span class="num" aria-hidden="true">{saved[p.id] ? '✓' : i + 1}</span>
+        <span>{p.name} key{p.optional ? ' (optional)' : ''}{#if saved[p.id]}<span class="sr">, saved</span>{/if}</span>
       </li>
     {/each}
     <li class:complete={done}>
-      <span class="num" aria-hidden="true">{done ? '✓' : cards.length + 1}</span>
+      <span class="num" aria-hidden="true">{done ? '✓' : PROVIDERS.length + 1}</span>
       <span>Hold the Trigger Key and speak</span>
     </li>
   </ol>
@@ -124,20 +105,20 @@
 </aside>
 
 <form onsubmit={submit} autocomplete="off">
-  {#each cards as p, i (p.id)}
+  {#each PROVIDERS as p, i (p.id)}
     <section class="card step" aria-labelledby="step-{p.id}">
       <div class="step-head">
-        <h2 id="step-{p.id}">{i + 1}. {p.name}</h2>
-        {#if !open(p.id)}
+        <h2 id="step-{p.id}">{i + 1}. {p.name}{#if p.optional}{' '}<span class="optional">(optional)</span>{/if}</h2>
+        {#if saved[p.id]}
           <span class="ok"><span aria-hidden="true">✓</span> Saved</span>
         {:else}
           <button type="button" class="pill" onclick={() => openKeyPage(p.id).catch(showError)}>
-            <!-- Whether Nari Labs has a free tier is not confirmed. -->
-            {p.id === 'narilabs' ? 'Get an API key' : 'Get a free API key'}
+            {p.optional ? 'Get an API key' : 'Get a free API key'}
           </button>
         {/if}
       </div>
-      {#if open(p.id)}
+      {#if !saved[p.id]}
+        {#if p.optional}<p class="hint" id="benefit-{p.id}">{ui.app.nariBenefit}</p>{/if}
         <div class="input-wrap">
           <input
             id="key-{p.id}"
@@ -147,6 +128,7 @@
             autocapitalize="off"
             spellcheck="false"
             aria-labelledby="step-{p.id}"
+            aria-describedby={p.optional ? `benefit-${p.id}` : undefined}
             placeholder="Paste your {p.name} key"
             bind:value={values[p.id]}
             oninput={() => (results[p.id] = null)}
@@ -173,10 +155,6 @@
   {/each}
 
   {#if !done}
-    <!-- One button, relabelled, so focus stays on it across the swap. -->
-    <button type="button" class="link swap" disabled={busy} onclick={swapModel}>
-      {useInstant ? 'Use two keys instead' : 'Prefer one key? Use Instant instead: faster, a little less accurate.'}
-    </button>
     <label class="card login" for="start-at-login">
       <span class="login-text">
         <span>Start Voisu when I sign in</span>
@@ -306,9 +284,9 @@
     font-size: 15px;
     font-weight: 600;
   }
-  .swap {
-    align-self: flex-start;
-    margin: 2px 2px 4px;
+  .optional {
+    font-weight: 400;
+    color: var(--text-2);
   }
   .login {
     display: flex;

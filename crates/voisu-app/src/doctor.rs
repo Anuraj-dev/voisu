@@ -624,28 +624,19 @@ fn overlay_readiness_row() -> DoctorRow {
 /// Live per-provider key round trips as structured rows. A wrong key (401/403)
 /// is a hard failure naming the fix; a missing key, quota, throttle, or
 /// unreachable provider is a warning, since none of those is a definitively bad
-/// key; a disabled provider is skipped. They follow a Cloud model row. On
-/// Instant, Nari Labs transcribes alone, so the Deepgram and Groq rows are
-/// skipped unprobed and only its key is checked.
+/// key; a disabled provider is skipped. They follow a row naming who
+/// transcribes; the Nari Labs row appears only once its key is saved.
 fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
-    let model = crate::config::cloud_model();
-    let mut rows = vec![cloud_model_row(model)];
-    let single = model.single_provider();
     let deepgram_enabled = crate::config::deepgram_enabled();
-    let providers = match single {
-        Some(provider) => {
-            rows.extend(single_provider_skipped_key_rows(provider));
-            vec![provider]
-        }
-        None => vec![Provider::Deepgram, Provider::Groq],
-    };
+    let route = crate::cloud_route::from_saved_keys(&mut SecretToolStore, deepgram_enabled);
+    let mut rows = vec![cloud_route_row(route)];
+    let mut providers = vec![Provider::Deepgram, Provider::Groq];
+    if route.partner() == Provider::Narilabs {
+        providers.insert(0, Provider::Narilabs);
+    }
     for provider in providers {
         let label = format!("{} key", provider.cli_label());
-        // `voisu setup` stores only the Groq and Deepgram keys.
-        let store_key = match provider {
-            Provider::Groq | Provider::Deepgram => "run `voisu setup`".to_owned(),
-            _ => format!("run `voisu key set {}`", provider.secret_service_value()),
-        };
+        let store_key = "run `voisu setup`";
         if provider == Provider::Deepgram && !deepgram_enabled {
             rows.push(
                 DoctorRow::new(
@@ -684,10 +675,8 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
                 match status {
                     ProviderKeyStatus::InvalidKey => {
                         detail = format!("{detail}; {}", provider_free_tier_hint(provider));
-                        row = row.action(store_key.clone());
-                        if matches!(provider, Provider::Groq | Provider::Deepgram) {
-                            row = row.fix(DoctorFix::RunSetup);
-                        }
+                        row = row.action(store_key);
+                        row = row.fix(DoctorFix::RunSetup);
                     }
                     ProviderKeyStatus::QuotaExhausted => {
                         detail = format!("{detail}; {}", provider_free_tier_hint(provider));
@@ -749,36 +738,16 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
     rows
 }
 
-/// Which Cloud model the next Recording uses. Accurate points at Instant.
-fn cloud_model_row(model: crate::config::CloudModel) -> DoctorRow {
-    let row =
-        DoctorRow::new("Cloud model", ReadinessStatus::Pass, model.subtitle()).value(model.label());
-    match model {
-        crate::config::CloudModel::Accurate => DoctorRow {
-            note: Some("(Instant also available: voisu cloud-model instant)".to_owned()),
-            ..row
-        },
-        crate::config::CloudModel::Instant => row,
+/// Who transcribes the next Cloud Recording.
+fn cloud_route_row(route: voisu_core::CloudRoute) -> DoctorRow {
+    let row = DoctorRow::new("Cloud", ReadinessStatus::Pass, route.label()).value(route.label());
+    if route.partner() == Provider::Narilabs {
+        return row;
     }
-}
-
-/// The Deepgram and Groq rows while `single` transcribes alone: neither key
-/// is used, so neither is probed and a missing one is not a warning.
-fn single_provider_skipped_key_rows(single: Provider) -> Vec<DoctorRow> {
-    [Provider::Deepgram, Provider::Groq]
-        .into_iter()
-        .map(|provider| {
-            DoctorRow::new(
-                format!("{} key", provider.cli_label()),
-                ReadinessStatus::Skip,
-                format!(
-                    "Instant uses {} alone; run `voisu cloud-model accurate` to use Groq and Deepgram",
-                    single.cli_label()
-                ),
-            )
-            .value("not used")
-        })
-        .collect()
+    DoctorRow {
+        note: Some("(fewer mistakes with a Nari Labs key: voisu key set narilabs)".to_owned()),
+        ..row
+    }
 }
 
 #[cfg(test)]

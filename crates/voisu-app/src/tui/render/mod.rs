@@ -224,11 +224,6 @@ fn notice_line(app: &App, look: &Look, width: usize) -> (Line<'static>, Option<u
                 "•".repeat(input.chars()),
                 true,
             ),
-            Prompt::InstantKey(input, _) => (
-                format!("{} key: ", voisu_core::Provider::Narilabs.cli_label()),
-                "•".repeat(input.chars()),
-                true,
-            ),
             // A choice is drawn in the body; the toast line stays free.
             Prompt::Choice { .. } => return toast_line(app, look, width),
             Prompt::ConfirmRemove(term) => (
@@ -473,29 +468,27 @@ mod tests {
         assert!(!joined(&lines).contains("Update available"));
     }
 
-    // --- Instant: the Cloud model row, and Home's notice and failure line ----------
+    // --- Nari Labs: the key prompt, and Home's offer and failure line ---------------
 
-    fn instant_settings(settings: SettingsSnapshot) -> App {
+    fn app_with(settings: SettingsSnapshot) -> App {
         let mut app = ready_app();
         let _ = update(&mut app, Msg::Reply(Reply::Settings(settings)), at(0));
         app
     }
 
     #[test]
-    fn settings_shows_the_pending_key_prompt_while_the_model_stays_accurate() {
+    fn the_nari_labs_key_prompt_says_where_to_get_one() {
         let mut app = app_on('2');
-        select(&mut app, SettingsRow::CloudModel);
+        select(&mut app, SettingsRow::NarilabsKey);
         let _ = press(&mut app, KeyCode::Enter, 1);
-        let _ = update(&mut app, Msg::Reply(Reply::InstantNeedsKey(None)), at(2));
         let all = joined(&screen(&mut app, &UNICODE, (80, 24)));
-        assert!(all.contains(voisu_core::INSTANT_KEY_PROMPT), "{all}");
-        assert!(all.contains("Cloud model   Accurate"), "{all}");
+        assert!(all.contains(voisu_core::NARILABS_KEY_PROMPT), "{all}");
     }
 
-    /// The Instant introduction and a failed Instant wrap to a narrow terminal
-    /// instead of cutting their copy or keys.
+    /// The Nari Labs offer and failure wrap to a narrow terminal instead of
+    /// cutting their copy or keys.
     #[test]
-    fn home_notices_for_instant_fit_every_size_and_keep_their_words() {
+    fn home_notices_for_nari_labs_fit_every_size_and_keep_their_words() {
         let words = |app: &mut App, look: &Look, size| {
             let lines = screen(app, look, size);
             for line in &lines {
@@ -506,31 +499,29 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        let failure = voisu_core::NarilabsFailure::NoCredits.runtime_message();
+        let failure = voisu_core::NarilabsFailure::Rejected;
         for look in [UNICODE, NO_COLOR, ASCII] {
             for size in [(120, 40), (80, 24), (60, 20)] {
-                let mut intro = instant_settings(SettingsSnapshot {
-                    instant_notice: true,
+                let mut intro = app_with(SettingsSnapshot {
+                    nari_notice: true,
                     ..settings()
                 });
                 let all = words(&mut intro, &look, size);
-                assert!(
-                    all.contains(&crate::instant_notice::HOME_LINE.replace("  ", " ")),
-                    "{size:?}\n{all}"
-                );
+                assert!(all.contains(voisu_core::NARILABS_OFFER), "{size:?}\n{all}");
                 if !look.ascii {
-                    assert!(all.contains("↵ set up · x dismiss"), "{size:?}\n{all}");
+                    assert!(
+                        all.contains(crate::nari_notice::HOME_KEYS),
+                        "{size:?}\n{all}"
+                    );
                 }
 
-                for keys in [true, false] {
-                    let mut app = instant_settings(SettingsSnapshot {
-                        cloud_model: crate::config::CloudModel::Instant,
-                        accurate_keys: keys,
-                        ..settings()
-                    });
-                    let mut record = item(None, Some("No Transcript. Nari Labs failed"));
-                    record.nari_failure = Some(voisu_core::NarilabsFailure::NoCredits);
-                    // Recorded after the switch to Instant, which ends older failures.
+                for (text, message) in [
+                    (Some("hello"), failure.fallback_message()),
+                    (None, failure.runtime_message()),
+                ] {
+                    let mut app = app_with(settings());
+                    let mut record = item(text, text.is_none().then_some("No Transcript."));
+                    record.nari_failure = Some(failure);
                     record.recorded_at_ms += 1;
                     let _ = update(
                         &mut app,
@@ -538,13 +529,9 @@ mod tests {
                         at(0),
                     );
                     let all = words(&mut app, &look, size);
-                    assert!(all.contains(failure), "{size:?}\n{all}");
+                    assert!(all.contains(message), "{size:?}\n{all}");
                     if !look.ascii {
-                        assert_eq!(
-                            all.contains("↵ switch to Accurate"),
-                            keys,
-                            "{size:?}\n{all}"
-                        );
+                        assert!(all.contains("↵ replace key"), "{size:?}\n{all}");
                     }
                 }
             }
@@ -672,19 +659,19 @@ mod tests {
     fn a_scrolled_list_keeps_its_top_section_named() {
         let mut app = app_on('2');
         select(&mut app, SettingsRow::Star);
-        let lines = screen(&mut app, &UNICODE, (80, 26));
+        let lines = screen(&mut app, &UNICODE, (80, 25));
         // Writing scrolled off; its section's heading takes the top line.
         assert_eq!(lines[5], " Transcript");
         assert_eq!(lines[6], "   Layout        Auto");
-        assert_eq!(lines[18], " Voisu");
-        assert_eq!(lines[22], " ▌ Star on GitHub");
+        assert_eq!(lines[17], " Voisu");
+        assert_eq!(lines[21], " ▌ Star on GitHub");
     }
 
     #[test]
     fn a_scrolled_list_never_shows_a_heading_without_its_rows() {
         let mut app = app_on('2');
         select(&mut app, SettingsRow::StarPrompt);
-        let lines = screen(&mut app, &UNICODE, (90, 26));
+        let lines = screen(&mut app, &UNICODE, (90, 25));
         let list: Vec<&str> = lines[5..]
             .iter()
             .filter_map(|line| line.split_once('│').map(|(list, _)| list.trim_end()))
@@ -822,17 +809,16 @@ mod tests {
         assert_eq!(lines[18], beside("   Deepgram key  Can't reach it", ""));
         assert_eq!(lines[19], beside("   Deepgram      On", ""));
         assert_eq!(lines[20], beside("   Nari Labs key Not checked", ""));
-        assert_eq!(lines[21], beside("   Cloud model   Accurate", ""));
-        assert_eq!(lines[23], beside(" Local", ""));
-        assert_eq!(lines[24], beside("   Local model   Auto", ""));
-        assert_eq!(lines[25], beside("   Local device  Auto", ""));
-        assert_eq!(lines[26], beside("   Local unload  Never", ""));
-        assert_eq!(lines[28], beside(" Voisu", ""));
-        assert_eq!(lines[29], beside("   Run setup", ""));
-        assert_eq!(lines[30], beside("   Update check  On", ""));
-        assert_eq!(lines[31], beside("   Star prompt   On", ""));
-        assert_eq!(lines[32], beside("   Star on GitHub", ""));
-        assert_eq!(lines[33], "", "nothing below the rows");
+        assert_eq!(lines[22], beside(" Local", ""));
+        assert_eq!(lines[23], beside("   Local model   Auto", ""));
+        assert_eq!(lines[24], beside("   Local device  Auto", ""));
+        assert_eq!(lines[25], beside("   Local unload  Never", ""));
+        assert_eq!(lines[27], beside(" Voisu", ""));
+        assert_eq!(lines[28], beside("   Run setup", ""));
+        assert_eq!(lines[29], beside("   Update check  On", ""));
+        assert_eq!(lines[30], beside("   Star prompt   On", ""));
+        assert_eq!(lines[31], beside("   Star on GitHub", ""));
+        assert_eq!(lines[32], "", "nothing below the rows");
 
         // Picking happens in the panel, the same lines gaining the highlight.
         let _ = press(&mut app, KeyCode::Enter, 0);

@@ -13,7 +13,6 @@ use voisu_core::{
 use crate::config;
 use crate::daemon_client::{DaemonClientError, PROTOCOL_MISMATCH_CODE, send_command};
 use crate::history_view::{self, RenderStyle};
-use crate::instant_gate::{self, StoredKey};
 use crate::service::{UserServiceAction, manage_user_service};
 use crate::setup::{KeyValidator, LiveKeyValidator};
 use crate::setup_engine::ConsentedStatus;
@@ -228,12 +227,6 @@ pub fn execute(job: Job, replies: &Sender<Reply>) {
             },
             &[Refresh::Settings],
         )),
-        Job::SetCloudModel(model) => send(applied_setting(
-            config::set_cloud_model(model),
-            format!("Cloud model set to {}.", model.label()),
-            "Your next Recording uses it.",
-            &[Refresh::Settings, Refresh::Doctor],
-        )),
         Job::SetStarPrompt(on) => send(applied_setting(
             config::set_switch(config::Switch::StarPrompt, on),
             format!("Star prompt turned {}.", if on { "on" } else { "off" }),
@@ -244,28 +237,9 @@ pub fn execute(job: Job, replies: &Sender<Reply>) {
             },
             &[Refresh::Settings],
         )),
-        Job::UseInstant => {
-            for reply in use_instant(
-                &mut LiveKeyValidator,
-                &mut SecretToolStore,
-                &mut config::set_cloud_model,
-            ) {
-                send(reply);
-            }
-        }
-        Job::SaveInstantKey { credential } => {
-            for reply in save_instant_key(
-                credential,
-                &mut LiveKeyValidator,
-                &mut SecretToolStore,
-                &mut config::set_cloud_model,
-            ) {
-                send(reply);
-            }
-        }
         Job::Star => send(star()),
         Job::CloseStar => send(close_star()),
-        Job::DismissInstantNotice => send(dismiss_instant_notice()),
+        Job::DismissNariNotice => send(dismiss_nari_notice()),
         Job::SetEngine { mode, local_ready } => send(set_engine(mode, local_ready)),
         Job::AddTerm(term) => send(dictionary_result(
             crate::dictionary::add_user_term(&term),
@@ -296,7 +270,6 @@ pub fn execute(job: Job, replies: &Sender<Reply>) {
 
 fn load_settings() -> SettingsSnapshot {
     let star_prompt = config::switch(config::Switch::StarPrompt);
-    let cloud_model = config::cloud_model();
     // A legacy `clipboard` means different things in different sessions, and
     // this terminal may not be in the service's session, so it is never resolved
     // here.
@@ -318,7 +291,6 @@ fn load_settings() -> SettingsSnapshot {
         rendering: config::rendering_policy(),
         tone: config::tone(),
         deepgram: config::deepgram_enabled(),
-        cloud_model,
         local_idle_unload: config::local_idle_unload(),
         local_device: config::local_device(),
         local_model: config::local_model(),
@@ -335,36 +307,20 @@ fn load_settings() -> SettingsSnapshot {
         // comes back without waiting for a dictation.
         star_line: crate::star_prompt::state_path()
             .is_some_and(|path| crate::star_prompt::line_shows(&path, star_prompt, &today())),
-        instant_notice: crate::instant_notice::line_shows(
-            crate::instant_notice::state_path().as_deref(),
+        nari_notice: crate::nari_notice::line_shows(
+            crate::nari_notice::state_path().as_deref(),
             !crate::local_setup::is_local_mode(),
-            cloud_model,
+            || !keys_missing(&mut SecretToolStore, &[Provider::Narilabs]),
         ),
-        // Two keyring lookups, so only while a failing Instant could use them.
-        accurate_keys: cloud_model == config::CloudModel::Instant
-            && accurate_keys_stored(&mut SecretToolStore),
     }
 }
 
-/// Accurate keys are stored, by the rule Setup uses: the condition for
-/// switching back to Accurate from a failing Instant.
-fn accurate_keys_stored(store: &mut dyn SecretStore) -> bool {
-    let mut found = |provider| matches!(store.diagnose(provider), KeyDiagnosis::Found { .. });
-    crate::setup::accurate_keys_ready(
-        found(Provider::Groq),
-        found(Provider::Deepgram),
-        config::deepgram_enabled(),
-    )
-}
-
-/// Records that the Instant introduction was answered. Quiet when it saves:
+/// Records that the Nari Labs offer was answered. Quiet when it saves:
 /// the Home line is already gone.
-fn dismiss_instant_notice() -> Reply {
-    let saved = crate::instant_notice::state_path()
+fn dismiss_nari_notice() -> Reply {
+    let saved = crate::nari_notice::state_path()
         .ok_or_else(|| "no state folder".to_owned())
-        .and_then(|path| {
-            crate::instant_notice::mark_done(&path).map_err(|error| error.to_string())
-        });
+        .and_then(|path| crate::nari_notice::mark_done(&path).map_err(|error| error.to_string()));
     match saved {
         Ok(()) => Reply::Settings(load_settings()),
         Err(error) => Reply::Applied {
@@ -554,18 +510,16 @@ fn close_star() -> Reply {
     }
 }
 
-/// Setup has not run when Cloud mode has no key stored for the chosen model:
-/// neither Groq nor Deepgram on Accurate, the Nari Labs key on Instant. A
-/// locked or missing keyring is a different problem, and the doctor reports it.
+/// Setup has not run when Cloud mode has no key stored at all. A locked or
+/// missing keyring is a different problem, and the doctor reports it.
 fn setup_needed() -> bool {
     if crate::local_setup::is_local_mode() {
         return false;
     }
-    let providers: &[Provider] = match config::cloud_model() {
-        config::CloudModel::Accurate => &[Provider::Groq, Provider::Deepgram],
-        config::CloudModel::Instant => &[Provider::Narilabs],
-    };
-    keys_missing(&mut SecretToolStore, providers)
+    keys_missing(
+        &mut SecretToolStore,
+        &[Provider::Groq, Provider::Deepgram, Provider::Narilabs],
+    )
 }
 
 fn keys_missing(store: &mut dyn SecretStore, providers: &[Provider]) -> bool {
@@ -627,7 +581,8 @@ pub fn history_item(record: &DiagnosticRecord, now_ms: u64) -> HistoryItem {
         nari_failure: record
             .error
             .as_deref()
-            .and_then(voisu_core::NarilabsFailure::from_runtime_message),
+            .and_then(NarilabsFailure::from_runtime_message)
+            .or_else(|| record.provider_failures.iter().find_map(|f| f.narilabs)),
     }
 }
 
@@ -768,6 +723,12 @@ pub fn save_key(
                 format!("{name} rejected that key. Nothing was saved."),
             );
         }
+        ProviderKeyStatus::QuotaExhausted if provider == Provider::Narilabs => {
+            return (
+                Tone::Failure,
+                NarilabsFailure::NoCredits.key_check_message().to_owned(),
+            );
+        }
         ProviderKeyStatus::RateLimited
         | ProviderKeyStatus::QuotaExhausted
         | ProviderKeyStatus::Unreachable => {
@@ -806,81 +767,6 @@ pub fn save_key(
         ),
         _ => (Tone::Success, format!("{name} key saved. {KEY_APPLIES}")),
     }
-}
-
-/// Writes the Cloud model; the config in production, a stub in tests.
-type CommitModel<'a> = &'a mut dyn FnMut(config::CloudModel) -> Result<std::path::PathBuf, String>;
-
-/// Switches to Instant only when the stored Nari Labs key passes a live
-/// check. A missing or failing key opens the key prompt and changes nothing.
-fn use_instant(
-    validator: &mut dyn KeyValidator,
-    store: &mut dyn SecretStore,
-    commit: CommitModel<'_>,
-) -> Vec<Reply> {
-    match instant_gate::check_stored(store, validator) {
-        StoredKey::Missing => vec![Reply::InstantNeedsKey(None)],
-        StoredKey::Unreadable(message) => vec![key_failed(message)],
-        // The stored key is the problem, so the prompt takes a new one and
-        // names the failure.
-        StoredKey::Fails(failure) if failure != NarilabsFailure::Unreachable => {
-            vec![Reply::InstantNeedsKey(Some(failure))]
-        }
-        StoredKey::Fails(failure) => vec![instant_refused(failure)],
-        StoredKey::Passes => vec![instant_committed(commit, "Your next Recording uses it.")],
-    }
-}
-
-/// Checks a typed Nari Labs key, stores it only if it passes, and then
-/// switches to Instant. A key that fails is never stored and the model stays
-/// where it was.
-fn save_instant_key(
-    credential: Credential,
-    validator: &mut dyn KeyValidator,
-    store: &mut dyn SecretStore,
-    commit: CommitModel<'_>,
-) -> Vec<Reply> {
-    if let Some(failure) = instant_gate::check(validator, &credential) {
-        return vec![instant_refused(failure)];
-    }
-    if store.replace(Provider::Narilabs, credential).is_err() {
-        return vec![key_failed(
-            "Nari Labs accepted that key, but it couldn't be stored. Try Run setup.",
-        )];
-    }
-    vec![
-        Reply::KeyChecked {
-            kind: Tone::Success,
-            text: format!("Nari Labs key saved. {KEY_APPLIES}"),
-        },
-        // The daemon may still hold an older key for a few minutes.
-        instant_committed(commit, KEY_APPLIES),
-    ]
-}
-
-/// A failed check ends the attempt; `KeyChecked` also clears the row's
-/// `Checking…` and refreshes the doctor.
-fn key_failed(text: &str) -> Reply {
-    Reply::KeyChecked {
-        kind: Tone::Failure,
-        text: text.to_owned(),
-    }
-}
-
-fn instant_refused(failure: NarilabsFailure) -> Reply {
-    key_failed(failure.key_check_message())
-}
-
-fn instant_committed(commit: CommitModel<'_>, when: &str) -> Reply {
-    applied_setting(
-        commit(config::CloudModel::Instant),
-        format!(
-            "Cloud model set to {}.",
-            config::CloudModel::Instant.label()
-        ),
-        when,
-        &[Refresh::Settings, Refresh::Doctor],
-    )
 }
 
 fn copy(transcript: String) -> Reply {
@@ -1052,154 +938,19 @@ mod tests {
         );
     }
 
-    /// Records every model the commit step is asked to write.
-    #[derive(Default)]
-    struct Commits(Vec<config::CloudModel>);
-
-    impl Commits {
-        fn write(
-            &mut self,
-        ) -> impl FnMut(config::CloudModel) -> Result<std::path::PathBuf, String> {
-            |model| {
-                self.0.push(model);
-                Ok(std::path::PathBuf::from("config.toml"))
-            }
-        }
-    }
-
-    fn only_reply(mut replies: Vec<Reply>) -> Reply {
-        assert_eq!(replies.len(), 1, "{replies:?}");
-        replies.remove(0)
-    }
-
     #[test]
-    fn instant_with_a_stored_key_commits_only_after_the_check_passes() {
-        let mut commits = Commits::default();
-        let reply = only_reply(use_instant(
-            &mut Canned(ProviderKeyStatus::Valid),
-            &mut Store::default(),
-            &mut commits.write(),
-        ));
-        assert!(matches!(
-            reply,
-            Reply::Applied { kind: Tone::Success, ref text, .. } if text.starts_with("Cloud model set to Instant.")
-        ));
-        assert_eq!(commits.0, [config::CloudModel::Instant]);
-
-        for (status, failure) in [
-            (ProviderKeyStatus::InvalidKey, NarilabsFailure::Rejected),
-            (
-                ProviderKeyStatus::QuotaExhausted,
-                NarilabsFailure::NoCredits,
-            ),
-            (ProviderKeyStatus::Unreachable, NarilabsFailure::Unreachable),
-        ] {
-            let mut commits = Commits::default();
-            let replies = use_instant(
-                &mut Canned(status),
-                &mut Store::default(),
-                &mut commits.write(),
-            );
-            let refused = Reply::KeyChecked {
-                kind: Tone::Failure,
-                text: failure.key_check_message().to_owned(),
-            };
-            // A key the provider turned down opens the prompt for a new one; an
-            // unreachable provider says nothing about the key.
-            if failure == NarilabsFailure::Unreachable {
-                assert_eq!(replies, [refused]);
-            } else {
-                assert_eq!(replies, [Reply::InstantNeedsKey(Some(failure))]);
-            }
-            assert!(commits.0.is_empty(), "a failed check must not commit");
-        }
-
-        // No stored key asks for one; a locked keyring only says so, since a
-        // key may be in there.
-        let mut commits = Commits::default();
-        let mut store = Store {
-            unreadable: true,
+    fn setup_is_needed_only_when_every_cloud_key_is_absent() {
+        let all = [Provider::Groq, Provider::Deepgram, Provider::Narilabs];
+        let none = &mut Store {
+            absent: all.to_vec(),
             ..Store::default()
         };
-        let reply = only_reply(use_instant(
-            &mut Canned(ProviderKeyStatus::Valid),
-            &mut store,
-            &mut commits.write(),
-        ));
-        assert_eq!(reply, Reply::InstantNeedsKey(None));
-        let mut store = Store {
-            locked: true,
+        assert!(keys_missing(none, &all));
+        let only_nari = &mut Store {
+            absent: vec![Provider::Groq, Provider::Deepgram],
             ..Store::default()
         };
-        let reply = only_reply(use_instant(
-            &mut Canned(ProviderKeyStatus::Valid),
-            &mut store,
-            &mut commits.write(),
-        ));
-        assert!(
-            matches!(reply, Reply::KeyChecked { kind: Tone::Failure, ref text } if text.contains("keyring")),
-            "{reply:?}"
-        );
-        assert!(commits.0.is_empty());
-    }
-
-    #[test]
-    fn a_typed_instant_key_is_stored_and_commits_only_when_it_passes() {
-        // Returns what was stored, what was committed, and the replies.
-        let save = |status, refuse| {
-            let (mut commits, mut store) = (Commits::default(), Store::default());
-            store.refuse = refuse;
-            let replies =
-                save_instant_key(key(), &mut Canned(status), &mut store, &mut commits.write());
-            (store.saved, commits.0, replies)
-        };
-        let (saved, committed, replies) = save(ProviderKeyStatus::Valid, false);
-        assert_eq!(
-            (saved, committed),
-            (
-                [Provider::Narilabs].to_vec(),
-                [config::CloudModel::Instant].to_vec()
-            )
-        );
-        assert!(matches!(
-            replies.last(),
-            Some(Reply::Applied {
-                kind: Tone::Success,
-                ..
-            })
-        ));
-
-        // A failing key is neither stored nor committed.
-        let (saved, committed, replies) = save(ProviderKeyStatus::InvalidKey, false);
-        assert!(saved.is_empty() && committed.is_empty());
-        assert_eq!(replies, [instant_refused(NarilabsFailure::Rejected)]);
-
-        // A key that passes but cannot be stored does not commit either.
-        let (_, committed, replies) = save(ProviderKeyStatus::Valid, true);
-        assert!(committed.is_empty());
-        assert!(matches!(
-            only_reply(replies),
-            Reply::KeyChecked {
-                kind: Tone::Failure,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn setup_is_needed_only_when_the_chosen_models_keys_are_all_absent() {
-        let present = &mut Store::default();
-        let absent = &mut Store {
-            unreadable: true,
-            ..Store::default()
-        };
-        let accurate = [Provider::Groq, Provider::Deepgram];
-        let instant = [Provider::Narilabs];
-        assert!(keys_missing(absent, &accurate));
-        assert!(keys_missing(absent, &instant));
-        // A present Nari Labs key is a set-up Instant, even with no Groq key.
-        assert!(!keys_missing(present, &instant));
-        assert!(!keys_missing(present, &accurate));
+        assert!(!keys_missing(only_nari, &all));
     }
 
     #[test]
@@ -1237,33 +988,29 @@ mod tests {
     }
 
     #[test]
-    fn switching_back_to_accurate_needs_a_stored_accurate_key() {
-        assert!(accurate_keys_stored(&mut Store::default()));
-        let mut store = Store {
-            absent: vec![Provider::Deepgram],
-            ..Store::default()
-        };
-        assert!(accurate_keys_stored(&mut store), "Groq alone is enough");
-        // A Nari Labs key alone is not Accurate's.
-        let mut store = Store {
-            absent: vec![Provider::Groq, Provider::Deepgram],
-            ..Store::default()
-        };
-        assert!(!accurate_keys_stored(&mut store));
-    }
-
-    #[test]
-    fn a_failed_instant_recording_is_classified_from_its_public_error() {
-        let classified = |error: Option<&str>| {
-            let mut record = DiagnosticRecord::new("failed".to_owned(), 1);
-            record.error = error.map(str::to_owned);
-            history_item(&record, 1).nari_failure
-        };
+    fn a_nari_labs_failure_is_read_with_and_without_a_transcript() {
+        let mut lost = DiagnosticRecord::new("failed".to_owned(), 1);
         for failure in NarilabsFailure::ALL {
-            assert_eq!(classified(Some(failure.runtime_message())), Some(failure));
+            lost.error = Some(failure.runtime_message().to_owned());
+            assert_eq!(history_item(&lost, 1).nari_failure, Some(failure));
         }
-        assert_eq!(classified(Some("Groq timed out")), None);
-        assert_eq!(classified(None), None);
+        lost.error = Some("Groq timed out".to_owned());
+        assert_eq!(history_item(&lost, 1).nari_failure, None);
+
+        // Deepgram delivered alone: only the provider failure knows why.
+        let mut delivered = DiagnosticRecord::new("delivered".to_owned(), 1);
+        delivered.final_transcript = Some("Hello.".to_owned());
+        let mut failure = voisu_core::ProviderFailure::new(
+            Provider::Narilabs,
+            voisu_core::ProviderFailureStage::Completion,
+            "Nari Labs reported INSUFFICIENT_CREDITS",
+        );
+        failure.narilabs = Some(NarilabsFailure::NoCredits);
+        delivered.provider_failures = vec![failure];
+        assert_eq!(
+            history_item(&delivered, 1).nari_failure,
+            Some(NarilabsFailure::NoCredits)
+        );
     }
 
     #[test]

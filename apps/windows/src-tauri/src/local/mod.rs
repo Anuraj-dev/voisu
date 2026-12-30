@@ -733,7 +733,7 @@ pub fn report(app: &AppHandle, error: LocalError) {
 /// Whether a Recording can start: Local is on, or the chosen cloud
 /// model's keys are stored.
 pub fn dictation_ready(app: &AppHandle) -> bool {
-    local_on(app) || crate::keys_ready(app)
+    local_on(app) || crate::keys_ready()
 }
 
 fn emit_changed(app: &AppHandle) {

@@ -348,13 +348,7 @@ impl KeysScreen {
             return Ok(Outcome::Stay);
         }
         if self.required && !self.fields.iter().any(KeyField::usable) {
-            self.notice = Some(
-                if self.fields.iter().all(|f| f.provider == Provider::Narilabs) {
-                    "Instant needs a Nari Labs key."
-                } else {
-                    "Cloud needs at least one key."
-                },
-            );
+            self.notice = Some("Cloud needs at least one key.");
             return Ok(Outcome::Stay);
         }
         Err(())
