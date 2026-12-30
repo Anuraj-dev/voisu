@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Providers &amp; API keys | Voisu docs</title>
-<meta name="description" content="What Deepgram and Groq do in Voisu, where to get keys, and where Voisu stores them.">
+<meta name="description" content="What Groq, Deepgram and Nari Labs do in Voisu, where to get keys, and where Voisu stores them.">
 <link rel="canonical" href="https://anuraj-dev.github.io/voisu/docs/providers.html">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#17191d">
@@ -15,7 +15,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Voisu">
 <meta property="og:title" content="Providers &amp; API keys | Voisu docs">
-<meta property="og:description" content="What Deepgram and Groq do in Voisu, where to get keys, and where Voisu stores them.">
+<meta property="og:description" content="What Groq, Deepgram and Nari Labs do in Voisu, where to get keys, and where Voisu stores them.">
 <meta property="og:url" content="https://anuraj-dev.github.io/voisu/docs/providers.html">
 <meta property="og:image" content="https://anuraj-dev.github.io/voisu/assets/og.png">
 <meta property="og:image:width" content="1200">
@@ -83,12 +83,16 @@
   <li><span class="sw sw-proc"></span><strong>Groq</strong><span>Transcribes the whole Recording once you stop. Long Recordings are sent in overlapping pieces.</span></li>
 </ul>
 <p>Each gives Voisu a Source Transcript. Voisu reconciles the two into the one Transcript it delivers, so a dropped stream or a misheard word from one provider doesn't cost you the sentence. Groq's language model also helps with that reconciliation and formatting, so Groq receives the Source Transcript text as well as the audio.</p>
-<p>On Windows both keys are required. On Linux, Deepgram streaming can be switched off with <code>voisu deepgram off</code> (and back on with <code>voisu deepgram on</code>).</p>
+
+<h3 id="nari-labs">Optional: add Nari Labs for fewer mistakes</h3>
+<p>Save a <strong>Nari Labs</strong> key too, and Nari Labs takes over Groq's transcription. It streams your audio alongside Deepgram while you talk, and Groq then gets only the text, to settle disagreements and tidy up. There's nothing else to switch on. If Nari Labs can't be reached or refuses the key, Voisu delivers Deepgram's text and tells you why on Home.</p>
+<p>On Windows and Mac, Cloud needs both the Groq and Deepgram keys. On Linux, Deepgram streaming can be switched off with <code>voisu deepgram off</code> (and back on with <code>voisu deepgram on</code>).</p>
 
 <h2 id="get-keys">Get your keys</h2>
 <ol class="steps">
   <li><p><strong>Groq.</strong> Sign in to the <a href="https://console.groq.com/keys">Groq console</a>, open <em>API Keys</em> and create a key.</p></li>
   <li><p><strong>Deepgram.</strong> Sign in to the <a href="https://console.deepgram.com">Deepgram console</a> and create an API key for your project.</p></li>
+  <li><p><strong>Nari Labs (optional).</strong> Create a key on the <a href="https://app.narilabs.com/keys">Nari Labs keys page</a>. It costs $0.06 per hour of audio, paid to Nari Labs.</p></li>
 </ol>
 <p>Check each provider's own site for current pricing and free allowances. Voisu doesn't add any charge of its own.</p>
 
@@ -97,16 +101,18 @@
   <li><p>On first launch Voisu opens its setup screen. <strong>Get a free API key</strong> on each card opens that provider's console.</p></li>
   <li><p>Paste each key into its box. <strong>Show</strong> reveals what you pasted.</p></li>
   <li><p>Choose <strong>Save and start</strong>. Voisu checks every new key with its provider and saves only when they all pass. The <a href="windows-setup.html">Windows setup guide</a> has screenshots of each step.</p></li>
+  <li><p>To add a Nari Labs key, open <strong>Settings → API keys</strong> and choose <strong>Add</strong> next to Nari Labs. The Mac app works the same way.</p></li>
 </ol>
-<p>Keys are stored in <strong>Windows Credential Manager</strong> under your user account, as <code>groq-api-key.Voisu</code> and <code>deepgram-api-key.Voisu</code>. Voisu never shows a saved key again. To change one, open <strong>Settings → API keys</strong> and choose <strong>Replace</strong>.</p>
+<p>Keys are stored in <strong>Windows Credential Manager</strong> under your user account, as <code>groq-api-key.Voisu</code>, <code>deepgram-api-key.Voisu</code> and <code>narilabs-api-key.Voisu</code>. Voisu never shows a saved key again. To change one, open <strong>Settings → API keys</strong> and choose <strong>Replace</strong>.</p>
 
 <h2 id="linux">Adding keys on Linux</h2>
-<p><code>voisu setup</code> asks for both keys and checks them. To change one later:</p>
-<div class="code"><pre tabindex="0"><span class="p">$ </span>voisu auth set groq
-<span class="p">$ </span>voisu auth set deepgram
+<p><code>voisu setup</code> asks for your Groq and Deepgram keys and an optional Nari Labs key, and checks them. To change one later:</p>
+<div class="code"><pre tabindex="0"><span class="p">$ </span>voisu key set groq
+<span class="p">$ </span>voisu key set deepgram
+<span class="p">$ </span>voisu key set narilabs
 <span class="c"># check a saved key with its provider:</span>
-<span class="p">$ </span>voisu auth verify groq</pre></div>
-<p><code>voisu auth set</code> reads the key from standard input, so it never appears in your shell history as an argument.</p>
+<span class="p">$ </span>voisu key check groq</pre></div>
+<p><code>voisu key set</code> reads the key from standard input, so it never appears in your shell history as an argument.</p>
 <p>Keys are stored in your desktop's keyring through the Secret Service (KWallet on KDE Plasma, GNOME Keyring on GNOME). If no Secret Service is available, Voisu falls back to a file only you can read, <code>~/.config/voisu/credentials</code>, and says so loudly when it writes there.</p>
 
 <div class="callout tip">
