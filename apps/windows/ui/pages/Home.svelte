@@ -1,24 +1,11 @@
 <script>
-  import { invoke } from '@tauri-apps/api/core';
-  import { ui, isMac, addNariKey } from '../state.svelte.js';
+  import { ui, isMac } from '../state.svelte.js';
   import Permissions from '../Permissions.svelte';
   import ErrorLine from '../ErrorLine.svelte';
 
   let now = $state(Date.now());
   let copiedFor = $state(null);
   let error = $state('');
-
-  // Both answers end the notice for good; the backend's state-changed event
-  // rereads it.
-  async function answerOffer(add) {
-    error = '';
-    if (add) addNariKey();
-    try {
-      await invoke('dismiss_nari_offer');
-    } catch (e) {
-      error = typeof e === 'string' ? e : 'Something went wrong.';
-    }
-  }
 
   const recording = $derived(ui.phase === 'recording' || ui.phase === 'handsFree');
   const copied = $derived(copiedFor !== null && copiedFor === ui.transcript);
@@ -61,22 +48,17 @@
       case 'processing':
         return { tone: 'processing', title: 'Working on your Transcript…', detail: '' };
       case 'error':
-        // A Nari Labs failure has its own line below, with what to do.
-        return {
-          tone: 'failure',
-          title: 'Last dictation failed',
-          detail: ui.app.nariFailureMessages.includes(ui.phaseMessage) ? '' : ui.phaseMessage,
-        };
+        return { tone: 'failure', title: 'Last dictation failed', detail: ui.phaseMessage };
       default:
         return { tone: 'ready', title: 'Ready to dictate', hint: 'ready' };
     }
   });
 
-  // How Voisu transcribes: Cloud, or on Windows the Local tier
-  // and device.
+  // Windows only: how Voisu transcribes, and for Local which tier on which
+  // device.
   const transcription = $derived.by(() => {
     const local = ui.app.local;
-    if (!local) return { value: 'Cloud' };
+    if (!local) return null;
     if (local.cloudUntilDownloaded) return { value: 'Cloud until the model finishes' };
     if (ui.app.mode !== 'local') return { value: 'Cloud' };
     // The loaded tier and device once the worker is ready; until then what
@@ -92,7 +74,7 @@
   });
 
   const glance = $derived([
-    { label: 'Transcription', ...transcription },
+    ...(transcription ? [{ label: 'Transcription', ...transcription }] : []),
     { label: 'Delivery', value: ui.app.autoPaste ? 'Pastes automatically' : 'Copies to clipboard' },
     { label: 'Writing', value: ui.app.tone === 'informal' ? 'Informal' : 'Formal' },
   ]);
@@ -122,26 +104,6 @@
     <p class="muted">{hero.detail}</p>
   {/if}
 </section>
-
-<!-- Always in the page, so either line is announced when it appears. -->
-<div aria-live="polite">
-  {#if ui.app.nariFailure}
-    <div class="nari-line nari-failure">
-      <p class="error"><span aria-hidden="true">✕</span> {ui.app.nariFailure}</p>
-    </div>
-  {:else if ui.app.nariOffer}
-    <div class="nari-line nari-offer">
-      <span class="offer-text">
-        <strong>{ui.app.nariOffer}</strong>
-        <span class="hint">{ui.app.nariBenefit}</span>
-      </span>
-      <span class="actions">
-        <button type="button" class="pill" onclick={() => answerOffer(true)}>Add key</button>
-        <button type="button" class="link" onclick={() => answerOffer(false)}>Not now</button>
-      </span>
-    </div>
-  {/if}
-</div>
 
 <Permissions />
 
@@ -221,35 +183,6 @@
     50% {
       opacity: 0.35;
     }
-  }
-  .nari-line {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin: -4px 0 14px;
-    padding: 9px 12px 9px 14px;
-    border: 1px solid;
-    border-radius: var(--radius);
-  }
-  .nari-failure {
-    border-color: color-mix(in srgb, var(--failure) 30%, var(--overlay-2));
-    background: color-mix(in srgb, var(--failure) 6%, var(--overlay-1));
-  }
-  .nari-offer {
-    border-color: color-mix(in srgb, var(--accent) 38%, transparent);
-    background: color-mix(in srgb, var(--accent) 8%, var(--overlay-1));
-  }
-  .offer-text {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-  .nari-offer .actions {
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 12px;
   }
   .hero + :global(.permissions) {
     margin-bottom: 14px;

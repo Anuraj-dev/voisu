@@ -6,9 +6,9 @@
 
 use crate::local_model::TierEntry as _;
 use voisu_core::{
-    CloudRoute, DaemonReadiness, KeyDiagnosis, KeyLocation, PasteActionState, PasteBackend,
-    Provider, ProviderKeyStatus, ReadinessStatus, SecretStore, SessionKind,
-    provider_free_tier_hint, resolve_session,
+    DaemonReadiness, KeyDiagnosis, KeyLocation, PasteActionState, PasteBackend, Provider,
+    ProviderKeyStatus, ReadinessStatus, SecretStore, SessionKind, provider_free_tier_hint,
+    resolve_session,
 };
 
 use crate::config::StoredDelivery;
@@ -29,8 +29,6 @@ pub struct DoctorRow {
     pub status: ReadinessStatus,
     pub action: Option<String>,
     pub detail: String,
-    /// A short line printed beneath the row whatever its status.
-    pub note: Option<String>,
     /// The fix the TUI can run for this row, if any. Never printed.
     pub fix: Option<DoctorFix>,
 }
@@ -51,7 +49,6 @@ impl DoctorRow {
             status,
             action: None,
             detail: detail.into(),
-            note: None,
             fix: None,
         }
     }
@@ -89,7 +86,6 @@ pub fn collect_rows() -> Vec<DoctorRow> {
             status: finding.status,
             action: finding.action,
             detail: finding.detail,
-            note: None,
             fix: None,
         })
         .collect();
@@ -624,20 +620,12 @@ fn overlay_readiness_row() -> DoctorRow {
 /// Live per-provider key round trips as structured rows. A wrong key (401/403)
 /// is a hard failure naming the fix; a missing key, quota, throttle, or
 /// unreachable provider is a warning, since none of those is a definitively bad
-/// key; a disabled provider is skipped. They follow a row naming who
-/// transcribes; the Nari Labs row appears only once its key is saved.
+/// key; a disabled provider is skipped.
 fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
+    let mut rows = Vec::new();
     let deepgram_enabled = crate::config::deepgram_enabled();
-    let route = crate::cloud_route::from_saved_keys(&mut SecretToolStore, deepgram_enabled);
-    let mut rows = vec![cloud_route_row(route)];
-    let providers = match route {
-        CloudRoute::GroqDeepgram => vec![Provider::Deepgram, Provider::Groq],
-        CloudRoute::NariDeepgram => vec![Provider::Narilabs, Provider::Deepgram, Provider::Groq],
-        CloudRoute::NariAlone => vec![Provider::Narilabs],
-    };
-    for provider in providers {
+    for provider in [Provider::Deepgram, Provider::Groq] {
         let label = format!("{} key", provider.cli_label());
-        let store_key = "run `voisu setup`";
         if provider == Provider::Deepgram && !deepgram_enabled {
             rows.push(
                 DoctorRow::new(
@@ -676,8 +664,7 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
                 match status {
                     ProviderKeyStatus::InvalidKey => {
                         detail = format!("{detail}; {}", provider_free_tier_hint(provider));
-                        row = row.action(store_key);
-                        row = row.fix(DoctorFix::RunSetup);
+                        row = row.action("run `voisu setup`").fix(DoctorFix::RunSetup);
                     }
                     ProviderKeyStatus::QuotaExhausted => {
                         detail = format!("{detail}; {}", provider_free_tier_hint(provider));
@@ -685,14 +672,6 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
                     _ => {}
                 }
                 row.detail = detail;
-                // Beside Nari Labs, Groq only settles disagreements: without
-                // it Voisu still dictates.
-                if provider == Provider::Groq
-                    && route == CloudRoute::NariDeepgram
-                    && row.status == ReadinessStatus::Fail
-                {
-                    row.status = ReadinessStatus::Warn;
-                }
                 row
             }
             // A present env override always wins at runtime, so a malformed one
@@ -715,7 +694,7 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
                 label,
                 ReadinessStatus::Warn,
                 format!(
-                    "not configured — {store_key}; {}",
+                    "not configured — run `voisu setup`; {}",
                     provider_free_tier_hint(provider)
                 ),
             )
@@ -726,37 +705,25 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
             KeyDiagnosis::Locked => DoctorRow::new(
                 label,
                 ReadinessStatus::Warn,
-                format!("keyring locked — unlock it, or {store_key} to store a key"),
+                "keyring locked — unlock it, or run `voisu setup` to store a key",
             )
             .value("keyring locked"),
             KeyDiagnosis::Unavailable => DoctorRow::new(
                 label,
                 ReadinessStatus::Warn,
-                format!("no desktop keyring available — {store_key} to store a key"),
+                "no desktop keyring available — run `voisu setup` to store a key",
             )
             .value("no keyring"),
             KeyDiagnosis::ToolMissing => DoctorRow::new(
                 label,
                 ReadinessStatus::Warn,
-                format!("secret-tool is not installed — install libsecret-tools, or {store_key}"),
+                "secret-tool is not installed — install libsecret-tools, or run `voisu setup`",
             )
             .value("secret-tool missing"),
         };
         rows.push(row);
     }
     rows
-}
-
-/// Who transcribes the next Cloud Recording.
-fn cloud_route_row(route: CloudRoute) -> DoctorRow {
-    let row = DoctorRow::new("Cloud", ReadinessStatus::Pass, route.label()).value(route.label());
-    if route.partner() == Provider::Narilabs {
-        return row;
-    }
-    DoctorRow {
-        note: Some("(fewer mistakes with a Nari Labs key: voisu key set narilabs)".to_owned()),
-        ..row
-    }
 }
 
 #[cfg(test)]

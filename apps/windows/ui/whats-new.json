@@ -1,17 +1,9 @@
 [
   {
-    "version": "1.9.0",
+    "version": "1.9.1",
     "date": "2026-12-30",
     "items": [
-      { "kind": "improved", "text": "Cloud makes fewer mistakes with Nari Labs and Deepgram together. Saved a Nari Labs key before? It's already on. If not, add one.", "action": "add-nari-key" },
-      { "kind": "improved", "text": "There is one Cloud model now, so Instant is gone. Without a Nari Labs key, Cloud keeps using Groq and Deepgram." }
-    ]
-  },
-  {
-    "version": "1.7.0",
-    "date": "2026-12-09",
-    "items": [
-      { "kind": "new", "text": "Instant: a faster Cloud model with one Nari Labs key. Text comes in about 0.4 s, though it misses more names and jargon. Accurate stays the default." }
+      { "kind": "improved", "text": "Cloud runs on Groq and Deepgram for everyone again. Nari Labs is closing its speech service on January 1, so its key and the Instant model are gone. If you only had a Nari Labs key, add your free Groq and Deepgram keys to keep dictating." }
     ]
   },
   {

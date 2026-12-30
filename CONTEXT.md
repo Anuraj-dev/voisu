@@ -47,7 +47,7 @@ is never selected by default.
 _Avoid_: default model, winner
 
 **Source Transcript**:
-Text returned independently by Nari Labs, Groq or Deepgram before reconciliation and
+Text returned independently by Groq or Deepgram before reconciliation and
 quality validation.
 _Avoid_: Raw transcript, provider output
 

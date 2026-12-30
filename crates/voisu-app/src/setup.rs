@@ -10,8 +10,8 @@
 use std::path::Path;
 
 use voisu_core::{
-    Credential, KeyDiagnosis, KeyLocation, NarilabsFailure, Provider, ProviderKeyStatus,
-    SecretStore, provider_free_tier_hint,
+    Credential, KeyDiagnosis, KeyLocation, Provider, ProviderKeyStatus, SecretStore,
+    provider_free_tier_hint,
 };
 
 use crate::config::{self, DeliveryMode};
@@ -54,28 +54,11 @@ pub enum ProviderOutcome {
     StoredUnverified,
 }
 
-/// The disposition of the provider keys after a wizard run.
+/// The disposition of both provider keys after a wizard run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SetupOutcome {
     pub deepgram: ProviderOutcome,
     pub groq: ProviderOutcome,
-    pub narilabs: ProviderOutcome,
-}
-
-impl ProviderOutcome {
-    /// A key is stored or kept, so the provider can work.
-    pub fn usable(self) -> bool {
-        matches!(self, Self::Stored | Self::Kept | Self::StoredUnverified)
-    }
-}
-
-impl SetupOutcome {
-    /// Whether the run left Cloud a key to work with: Nari Labs, Groq, or
-    /// Deepgram while it is on (`deepgram_on`, as the config has it after the
-    /// run).
-    pub fn has_cloud_keys(&self, deepgram_on: bool) -> bool {
-        self.narilabs.usable() || self.groq.usable() || (self.deepgram.usable() && deepgram_on)
-    }
 }
 
 /// The observable result of a completed Hyprland setup flow.
@@ -206,8 +189,6 @@ pub fn run_consented_local_setup(io: &mut dyn WizardIo) -> Result<(), String> {
     crate::local_setup::run(io).map(|_| ())
 }
 
-/// Asks for the Cloud keys. Nari Labs comes last because it is the one people
-/// may skip: Cloud then stays on Groq and Deepgram.
 pub fn run_setup(
     io: &mut dyn WizardIo,
     store: &mut dyn SecretStore,
@@ -220,18 +201,12 @@ pub fn run_setup(
     io.writeln("");
     let groq = configure_provider(io, store, validator, Provider::Groq);
     io.writeln("");
-    let narilabs = configure_provider(io, store, validator, Provider::Narilabs);
-    io.writeln("");
-    if deepgram == ProviderOutcome::Skipped && !narilabs.usable() {
+    if deepgram == ProviderOutcome::Skipped {
         io.writeln(
             "No Deepgram key configured — run `voisu deepgram off` for the faster Groq-only path.",
         );
     }
-    SetupOutcome {
-        deepgram,
-        groq,
-        narilabs,
-    }
+    SetupOutcome { deepgram, groq }
 }
 
 fn configure_provider(
@@ -356,17 +331,6 @@ fn configure_provider(
                         ProviderOutcome::Skipped
                     }
                 };
-            }
-            // A saved Nari Labs key switches Cloud over, so only one that
-            // passes now is saved: no "save it anyway".
-            failed if provider == Provider::Narilabs => {
-                let failure = NarilabsFailure::from_key_status(failed)
-                    .unwrap_or(NarilabsFailure::Unreachable);
-                io.writeln(failure.key_check_message());
-                if ask_yes_no(io, "Try a different key?", true) {
-                    continue;
-                }
-                return ProviderOutcome::Skipped;
             }
             ProviderKeyStatus::InvalidKey => {
                 io.writeln(&format!(
@@ -1609,60 +1573,6 @@ mod tests {
             } else {
                 self.statuses.remove(0)
             }
-        }
-    }
-
-    #[test]
-    fn the_nari_labs_key_comes_last_and_any_one_key_is_enough() {
-        let mut io = FakeIo::new(vec![None, None, Some("nari-key")], vec![]);
-        let mut store = FakeStore::default();
-        let mut validator = FakeValidator {
-            statuses: vec![ProviderKeyStatus::Valid],
-        };
-        let outcome = run_setup(&mut io, &mut store, &mut validator);
-        assert_eq!(outcome.narilabs, ProviderOutcome::Stored);
-        assert_eq!(
-            store.keys.get("narilabs").map(String::as_str),
-            Some("nari-key")
-        );
-        assert!(outcome.has_cloud_keys(true));
-
-        let only = |deepgram, groq| SetupOutcome {
-            deepgram,
-            groq,
-            narilabs: ProviderOutcome::Skipped,
-        };
-        let (kept, skipped) = (ProviderOutcome::Kept, ProviderOutcome::Skipped);
-        assert!(only(skipped, kept).has_cloud_keys(false));
-        assert!(only(kept, skipped).has_cloud_keys(true));
-        // Deepgram counts only while it is on.
-        assert!(!only(kept, skipped).has_cloud_keys(false));
-    }
-
-    #[test]
-    fn setup_names_why_a_nari_labs_key_failed_and_never_offers_to_save_it_anyway() {
-        for (status, failure) in [
-            (ProviderKeyStatus::InvalidKey, NarilabsFailure::Rejected),
-            (
-                ProviderKeyStatus::QuotaExhausted,
-                NarilabsFailure::NoCredits,
-            ),
-            (ProviderKeyStatus::Unreachable, NarilabsFailure::Unreachable),
-        ] {
-            let mut io = FakeIo::new(vec![None, None, Some("nari-key")], vec![Some("n")]);
-            let mut store = FakeStore::default();
-            let mut validator = FakeValidator {
-                statuses: vec![status],
-            };
-            let outcome = run_setup(&mut io, &mut store, &mut validator);
-            let transcript = io.transcript();
-            assert!(
-                transcript.contains(failure.key_check_message()),
-                "{transcript}"
-            );
-            assert!(!transcript.contains("anyway"), "{transcript}");
-            assert_eq!(outcome.narilabs, ProviderOutcome::Skipped);
-            assert!(store.keys.is_empty());
         }
     }
 

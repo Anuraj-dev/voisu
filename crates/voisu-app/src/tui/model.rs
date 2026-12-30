@@ -9,8 +9,7 @@ use std::time::Duration;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use voisu_core::{
-    AsrMode, AsrModeStatus, Credential, DaemonState, NarilabsFailure, Provider, ProviderKeyStatus,
-    ReadinessStatus,
+    AsrMode, AsrModeStatus, Credential, DaemonState, Provider, ProviderKeyStatus, ReadinessStatus,
 };
 
 // Aliased: `Tone` here is the interface's text styling from `look`.
@@ -132,9 +131,6 @@ pub struct SettingsSnapshot {
     /// The star prompt line shows on Home: threshold met, setting on, not
     /// answered, and not hidden by a close.
     pub star_line: bool,
-    /// The one-time Nari Labs offer is due on Home: Cloud engine, no Nari Labs
-    /// key, never answered.
-    pub nari_notice: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -143,26 +139,6 @@ pub struct HistoryItem {
     pub transcript: Option<String>,
     pub failure: Option<String>,
     pub providers: String,
-    /// Why Nari Labs failed in this Recording, if it did. With a Transcript,
-    /// Deepgram delivered it alone.
-    pub nari_failure: Option<voisu_core::NarilabsFailure>,
-}
-
-/// The one line below the Home rows. Only one shows at a time, the first of
-/// these that applies; `Failure` and `NariOffer` own `↵` and yield to a
-/// hero fix, which owns it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HomeNotice {
-    /// Nari Labs failed in the latest Recording; `delivered` when Deepgram's
-    /// text still went out. `↵` replaces a refused key.
-    Failure {
-        failure: voisu_core::NarilabsFailure,
-        delivered: bool,
-    },
-    /// The one-time Nari Labs offer: `↵` asks for the key, `x` dismisses it.
-    NariOffer,
-    Update,
-    Star,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -274,9 +250,6 @@ pub enum Job {
     Star,
     /// Closes the Home star line (30 days the first time, for good after).
     CloseStar,
-    /// Records that the Nari Labs offer was answered, so Home never shows it
-    /// again.
-    DismissNariNotice,
     SetEngine {
         mode: AsrMode,
         /// The daemon's own word that Local is Ready.
@@ -332,7 +305,6 @@ impl fmt::Debug for Job {
             Job::SetStarPrompt(on) => write!(f, "SetStarPrompt({on})"),
             Job::Star => f.write_str("Star"),
             Job::CloseStar => f.write_str("CloseStar"),
-            Job::DismissNariNotice => f.write_str("DismissNariNotice"),
             Job::SetEngine { mode, local_ready } => write!(f, "SetEngine({mode:?}, {local_ready})"),
             Job::AddTerm(term) => write!(f, "AddTerm({term:?})"),
             Job::RemoveTerm(term) => write!(f, "RemoveTerm({term:?})"),
@@ -643,7 +615,6 @@ pub enum SettingsRow {
     Deepgram,
     GroqKey,
     DeepgramKey,
-    NarilabsKey,
     TriggerKey,
     LocalUnload,
     LocalDevice,
@@ -689,7 +660,6 @@ pub const SECTIONS: [Section; 5] = [
             SettingsRow::GroqKey,
             SettingsRow::DeepgramKey,
             SettingsRow::Deepgram,
-            SettingsRow::NarilabsKey,
         ],
     },
     Section {
@@ -713,8 +683,8 @@ pub const SECTIONS: [Section; 5] = [
 
 impl SettingsRow {
     /// Every row in [`SECTIONS`] order, headings left out.
-    pub const ALL: [SettingsRow; 18] = {
-        let mut all = [SettingsRow::Engine; 18];
+    pub const ALL: [SettingsRow; 17] = {
+        let mut all = [SettingsRow::Engine; 17];
         let mut filled = 0;
         let mut section = 0;
         while section < SECTIONS.len() {
@@ -742,7 +712,6 @@ impl SettingsRow {
             SettingsRow::Deepgram => "Deepgram",
             SettingsRow::GroqKey => "Groq key",
             SettingsRow::DeepgramKey => "Deepgram key",
-            SettingsRow::NarilabsKey => "Nari Labs key",
             SettingsRow::TriggerKey => "Trigger Key",
             SettingsRow::LocalUnload => "Local unload",
             SettingsRow::LocalDevice => "Local device",
@@ -773,9 +742,7 @@ impl SettingsRow {
     fn enter_label(self) -> Option<&'static str> {
         match self {
             SettingsRow::TriggerKey => None,
-            SettingsRow::GroqKey | SettingsRow::DeepgramKey | SettingsRow::NarilabsKey => {
-                Some("enter key")
-            }
+            SettingsRow::GroqKey | SettingsRow::DeepgramKey => Some("enter key"),
             SettingsRow::RunSetup => Some("run setup"),
             SettingsRow::Star => Some("star"),
             _ => Some("change"),
@@ -795,8 +762,8 @@ impl SettingsRow {
                 "Where the on-screen pill sits. Move lets you drag it anywhere on screen."
             }
             SettingsRow::Deepgram => {
-                "Uses Deepgram alongside Nari Labs or Groq for better accuracy on \
-                 technical words."
+                "Uses Deepgram alongside Groq for better accuracy on technical \
+                 words. Off uses Groq alone."
             }
             SettingsRow::GroqKey => {
                 "Your Groq key. Press ↵ to enter a new one; it is checked before it is saved."
@@ -804,7 +771,6 @@ impl SettingsRow {
             SettingsRow::DeepgramKey => {
                 "Your Deepgram key. Press ↵ to enter a new one; it is checked before it is saved."
             }
-            SettingsRow::NarilabsKey => voisu_core::NARILABS_KEY_BENEFIT,
             SettingsRow::TriggerKey => {
                 "The shortcut that starts and stops a Recording. You can't change it here."
             }
@@ -857,9 +823,6 @@ pub struct App {
     pub overlay: bool,
     pub toast: Option<Toast>,
     pub key_in_check: Option<Provider>,
-    /// Failed Recordings up to this time are fixed: a Nari Labs key was saved
-    /// after them, so Home stops reporting them.
-    nari_fixed_ms: u64,
     pub service_busy: Option<ServiceVerb>,
     /// Whether the service call in flight, if it succeeds, starts a daemon that
     /// reads every setting afresh: a Restart, or a Start of a stopped daemon.
@@ -911,7 +874,6 @@ impl App {
             overlay: false,
             toast: None,
             key_in_check: None,
-            nari_fixed_ms: 0,
             service_busy: None,
             fresh_daemon_on_success: false,
             restart_pending: Vec::new(),
@@ -980,50 +942,9 @@ impl App {
         self.service_busy.is_none()
     }
 
-    /// Whether the star prompt line is the one Home shows.
+    /// Whether the star prompt line shows on Home.
     pub fn star_line(&self) -> bool {
-        self.home_notice() == Some(HomeNotice::Star)
-    }
-
-    /// The single notice line on Home, by precedence: a Nari Labs
-    /// failure, the Nari Labs offer, an available update, the star
-    /// prompt. The first two own `↵`, so they wait while a hero fix does.
-    pub fn home_notice(&self) -> Option<HomeNotice> {
-        if self.checks_open {
-            return None;
-        }
-        let settings = self.settings?;
-        let cloud = settings.engine == AsrMode::Cloud;
-        if cloud && self.fix().is_none() {
-            let latest = self.history.as_ref().and_then(|items| items.first());
-            if let Some(item) = latest.filter(|item| item.recorded_at_ms > self.nari_fixed_ms)
-                && let Some(failure) = item.nari_failure
-            {
-                return Some(HomeNotice::Failure {
-                    failure,
-                    delivered: item.transcript.is_some(),
-                });
-            }
-            if settings.nari_notice {
-                return Some(HomeNotice::NariOffer);
-            }
-        }
-        if self.update_available.is_some() {
-            return Some(HomeNotice::Update);
-        }
-        settings.star_line.then_some(HomeNotice::Star)
-    }
-
-    /// What `↵` does on Home when no hero fix claims it.
-    fn notice_enter(&self) -> Option<&'static str> {
-        match self.home_notice()? {
-            HomeNotice::Failure {
-                failure: NarilabsFailure::Rejected,
-                ..
-            } => Some("Replace key"),
-            HomeNotice::NariOffer => Some("Add key"),
-            _ => None,
-        }
+        self.settings.is_some_and(|settings| settings.star_line)
     }
 
     /// True while keystrokes may be the user's own dictation arriving here.
@@ -1034,11 +955,10 @@ impl App {
     pub fn base_context(&self) -> Context {
         match self.tab {
             Tab::Home => Context::Home {
-                fix: self.fix().map(Fix::label).or_else(|| self.notice_enter()),
+                fix: self.fix().map(Fix::label),
                 checks: self.checks_open,
                 restart: self.can_restart(),
-                star: self.star_line(),
-                intro: self.home_notice() == Some(HomeNotice::NariOffer),
+                star: !self.checks_open && self.star_line(),
             },
             Tab::History => Context::History {
                 has_records: self.history.as_ref().is_some_and(|items| !items.is_empty()),
@@ -1285,7 +1205,6 @@ impl App {
             SettingsRow::StarPrompt => self.settings.map_or_else(loading, |settings| {
                 plain(if settings.star_prompt { "On" } else { "Off" }.to_owned())
             }),
-            SettingsRow::NarilabsKey => self.key_value(Provider::Narilabs),
             SettingsRow::GroqKey => self.key_value(Provider::Groq),
             SettingsRow::DeepgramKey => self.key_value(Provider::Deepgram),
             SettingsRow::TriggerKey => match (&self.shortcut, &self.daemon) {
@@ -1305,11 +1224,6 @@ impl App {
     /// description. Only Local model has one: the model that runs, the GPU
     /// hint, and the warning for Accurate on the CPU.
     pub fn setting_note(&self, row: SettingsRow) -> Option<(String, Tone)> {
-        if row == SettingsRow::NarilabsKey
-            && matches!(self.prompt, Some(Prompt::Key(Provider::Narilabs, _)))
-        {
-            return Some((voisu_core::NARILABS_KEY_PROMPT.to_owned(), Tone::Caution));
-        }
         if row != SettingsRow::LocalModel {
             return None;
         }
@@ -1603,13 +1517,8 @@ impl App {
                 self.apply_refresh(refresh, effects);
             }
             Reply::KeyChecked { kind, text } => {
-                if kind == Tone::Success && self.key_in_check == Some(Provider::Narilabs) {
-                    self.mark_nari_fixed();
-                }
                 self.key_in_check = None;
                 self.show(kind, text);
-                // A saved Nari Labs key also ends its offer on Home.
-                effects.push(Effect::Job(Job::LoadSettings));
                 self.request_doctor(effects);
             }
             Reply::LocalModelConsent {
@@ -1773,7 +1682,6 @@ impl App {
                     }));
                 }
             }
-            Action::DismissNotice => self.dismiss_nari_notice(effects),
             Action::Confirm => match self.prompt.take() {
                 Some(Prompt::ConfirmRemove(term)) => {
                     self.dirty = true;
@@ -1860,37 +1768,10 @@ impl App {
                 Some(Fix::RunSetup) => self.start_setup(effects),
                 Some(Fix::StartVoisu) => self.start_service(ServiceVerb::Start, effects),
                 Some(Fix::RestartVoisu) => self.start_service(ServiceVerb::Restart, effects),
-                None => self.activate_notice(effects),
+                None => {}
             },
             Tab::Settings => self.activate_setting(effects),
             Tab::History | Tab::Dictionary => {}
-        }
-    }
-
-    /// `↵` on Home's notice line asks for a Nari Labs key: the first one, which
-    /// also answers the offer for good, or a new one for a refused key.
-    fn activate_notice(&mut self, effects: &mut Vec<Effect>) {
-        match self.home_notice() {
-            Some(HomeNotice::NariOffer) => self.dismiss_nari_notice(effects),
-            Some(HomeNotice::Failure {
-                failure: NarilabsFailure::Rejected,
-                ..
-            }) => {}
-            _ => return,
-        }
-        self.set_tab(Tab::Settings, effects);
-        self.settings_selected = SettingsRow::ALL
-            .iter()
-            .position(|row| *row == SettingsRow::NarilabsKey)
-            .unwrap_or(0);
-        self.activate_setting(effects);
-    }
-
-    fn dismiss_nari_notice(&mut self, effects: &mut Vec<Effect>) {
-        if let Some(settings) = &mut self.settings {
-            settings.nari_notice = false;
-            self.dirty = true;
-            effects.push(Effect::Job(Job::DismissNariNotice));
         }
     }
 
@@ -1945,9 +1826,6 @@ impl App {
             }
             SettingsRow::DeepgramKey => {
                 self.prompt = Some(Prompt::Key(Provider::Deepgram, PromptText::default()));
-            }
-            SettingsRow::NarilabsKey => {
-                self.prompt = Some(Prompt::Key(Provider::Narilabs, PromptText::default()));
             }
             SettingsRow::TriggerKey => return,
             SettingsRow::RunSetup => self.start_setup(effects),
@@ -2185,17 +2063,10 @@ impl App {
         }
     }
 
-    /// Ends the Home notice for every failure recorded before now, whether or
-    /// not the history has loaded.
-    fn mark_nari_fixed(&mut self) {
-        self.nari_fixed_ms = self.now.wall_ms;
-    }
-
     /// Back to the tabs, with everything setup may have changed read afresh.
     fn close_setup(&mut self, completed: bool, effects: &mut Vec<Effect>) {
         self.setup = None;
         if completed {
-            self.mark_nari_fixed();
             self.show(Tone::Success, "Setup finished.");
         } else {
             self.show(Tone::Caution, "Setup didn't finish.");
@@ -2340,7 +2211,6 @@ pub(super) mod test_support {
             status,
             action: None,
             detail: String::new(),
-            note: None,
             fix: None,
         }
     }
@@ -2372,7 +2242,6 @@ pub(super) mod test_support {
             update_check: true,
             star_prompt: true,
             star_line: false,
-            nari_notice: false,
         }
     }
 
@@ -2422,7 +2291,6 @@ pub(super) mod test_support {
             transcript: transcript.map(str::to_owned),
             failure: failure.map(str::to_owned),
             providers: "Groq 300ms".to_owned(),
-            nari_failure: None,
         }
     }
 }
@@ -3900,33 +3768,6 @@ mod tests {
     }
 
     #[test]
-    fn the_nari_labs_key_row_says_what_the_key_does_and_asks_for_it() {
-        let mut app = ready_app();
-        app.tab = Tab::Settings;
-        assert_eq!(
-            SettingsRow::NarilabsKey.description(),
-            voisu_core::NARILABS_KEY_BENEFIT
-        );
-        // The key row reads the doctor's row of the same name.
-        app.doctor = Some(healthy_rows());
-        assert_eq!(app.setting_value(SettingsRow::NarilabsKey).0, "Not checked");
-        let mut rows = healthy_rows();
-        rows.push(row("Nari Labs key", "valid", ReadinessStatus::Pass));
-        app.doctor = Some(rows);
-        assert_eq!(
-            app.setting_value(SettingsRow::NarilabsKey),
-            (KEY_WORKS.to_owned(), Tone::Success)
-        );
-        select(&mut app, SettingsRow::NarilabsKey);
-        let _ = press(&mut app, KeyCode::Enter, 0);
-        assert!(
-            matches!(app.prompt, Some(Prompt::Key(Provider::Narilabs, _))),
-            "{:?}",
-            app.prompt
-        );
-    }
-
-    #[test]
     fn tone_sends_its_own_job_and_applies_to_the_next_recording() {
         let mut app = ready_app();
         app.tab = Tab::Settings;
@@ -4082,7 +3923,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_key_check_reloads_settings_and_reruns_the_doctor() {
+    fn a_finished_key_check_reruns_the_doctor_for_the_new_verdict() {
         let mut app = ready_app();
         app.key_in_check = Some(Provider::Groq);
         assert_eq!(app.setting_value(SettingsRow::GroqKey).0, "Checking…");
@@ -4095,10 +3936,7 @@ mod tests {
             at(0),
         );
         assert!(app.key_in_check.is_none());
-        assert!(matches!(
-            effects.as_slice(),
-            [Effect::Job(Job::LoadSettings), Effect::Job(Job::Doctor)]
-        ));
+        assert!(matches!(effects.as_slice(), [Effect::Job(Job::Doctor)]));
     }
 
     // --- Dictionary --------------------------------------------------------------
@@ -4230,208 +4068,5 @@ mod tests {
             effects.as_slice(),
             [Effect::Job(Job::LoadHistory)]
         ));
-    }
-
-    // --- Home notices: the Nari Labs offer and a Nari Labs failure ------------------
-
-    fn with_settings(app: &mut App, settings: SettingsSnapshot) {
-        let _ = update(app, Msg::Reply(Reply::Settings(settings)), at(0));
-    }
-
-    /// A Recording at `ms` that Nari Labs failed in; `text` is what Deepgram
-    /// still delivered.
-    fn nari_failed(ms: u64, failure: NarilabsFailure, text: Option<&str>) -> HistoryItem {
-        let mut record = item(text, text.is_none().then_some("No Transcript."));
-        record.recorded_at_ms += ms;
-        record.nari_failure = Some(failure);
-        record
-    }
-
-    fn with_history(app: &mut App, items: Vec<HistoryItem>) {
-        let _ = update(app, Msg::Reply(Reply::History(Ok(items))), at(0));
-    }
-
-    fn offer_app() -> App {
-        let mut app = ready_app();
-        let offer = SettingsSnapshot {
-            nari_notice: true,
-            ..settings()
-        };
-        with_settings(&mut app, offer);
-        app
-    }
-
-    #[test]
-    fn the_nari_labs_offer_shows_once_and_both_keys_answer_it() {
-        let offer = offer_app();
-        assert_eq!(offer.home_notice(), Some(HomeNotice::NariOffer));
-        assert!(matches!(
-            offer.context(),
-            Context::Home {
-                fix: Some("Add key"),
-                intro: true,
-                ..
-            }
-        ));
-
-        // x dismisses on Home, records it, and leaves Home where it is.
-        let mut app = offer_app();
-        let effects = press(&mut app, KeyCode::Char('x'), 0);
-        assert!(
-            matches!(&effects[..], [Effect::Job(Job::DismissNariNotice)]),
-            "{effects:?}"
-        );
-        assert_eq!((app.tab, app.home_notice()), (Tab::Home, None));
-
-        // Enter records it too, and asks for the key at once.
-        let mut app = offer;
-        let effects = press(&mut app, KeyCode::Enter, 0);
-        assert!(
-            effects
-                .iter()
-                .any(|effect| matches!(effect, Effect::Job(Job::DismissNariNotice))),
-            "{effects:?}"
-        );
-        assert_eq!(app.selected_setting(), SettingsRow::NarilabsKey);
-        assert!(matches!(
-            app.prompt,
-            Some(Prompt::Key(Provider::Narilabs, _))
-        ));
-        assert_eq!((app.tab, app.home_notice()), (Tab::Settings, None));
-    }
-
-    #[test]
-    fn local_users_never_see_the_offer_and_a_hero_fix_holds_it_back() {
-        // The worker computes this false for Local; a stale true must still
-        // not show without the Cloud engine.
-        let mut app = ready_app();
-        let local = SettingsSnapshot {
-            engine: AsrMode::Local,
-            nari_notice: true,
-            ..settings()
-        };
-        with_settings(&mut app, local);
-        assert_eq!(app.home_notice(), None);
-
-        let mut app = offer_app();
-        let _ = update(
-            &mut app,
-            Msg::Reply(Reply::Status(StatusPoll::Unavailable)),
-            at(0),
-        );
-        assert_eq!(app.fix(), Some(Fix::StartVoisu));
-        assert_eq!(app.home_notice(), None);
-    }
-
-    #[test]
-    fn one_notice_shows_at_a_time_failure_then_offer_then_update_then_star() {
-        let mut app = offer_app();
-        let all = SettingsSnapshot {
-            nari_notice: true,
-            star_line: true,
-            ..settings()
-        };
-        with_settings(&mut app, all);
-        let version = Some("9.9.9".to_owned());
-        let _ = update(&mut app, Msg::Reply(Reply::UpdateAvailable(version)), at(0));
-        assert_eq!(app.home_notice(), Some(HomeNotice::NariOffer));
-
-        // Answering the offer lets the update line through, then the star.
-        let answered = SettingsSnapshot {
-            nari_notice: false,
-            ..all
-        };
-        with_settings(&mut app, answered);
-        assert_eq!(app.home_notice(), Some(HomeNotice::Update));
-        let _ = update(&mut app, Msg::Reply(Reply::UpdateAvailable(None)), at(0));
-        assert_eq!(app.home_notice(), Some(HomeNotice::Star));
-
-        // A Nari Labs failure outranks all of them.
-        with_settings(&mut app, all);
-        with_history(
-            &mut app,
-            vec![nari_failed(1, NarilabsFailure::Rejected, None)],
-        );
-        assert!(matches!(
-            app.home_notice(),
-            Some(HomeNotice::Failure {
-                delivered: false,
-                ..
-            })
-        ));
-    }
-
-    /// Only a refused key has something for Enter to do; Deepgram delivering
-    /// alone is still reported.
-    #[test]
-    fn enter_on_a_failure_replaces_a_refused_key_and_does_nothing_else() {
-        let mut app = ready_app();
-        with_history(
-            &mut app,
-            vec![nari_failed(1, NarilabsFailure::Rejected, Some("hello"))],
-        );
-        assert_eq!(
-            app.home_notice(),
-            Some(HomeNotice::Failure {
-                failure: NarilabsFailure::Rejected,
-                delivered: true,
-            })
-        );
-        let _ = press(&mut app, KeyCode::Enter, 0);
-        assert!(matches!(
-            app.prompt,
-            Some(Prompt::Key(Provider::Narilabs, _))
-        ));
-
-        let mut app = ready_app();
-        with_history(
-            &mut app,
-            vec![nari_failed(1, NarilabsFailure::NoCredits, None)],
-        );
-        assert!(matches!(app.context(), Context::Home { fix: None, .. }));
-        assert!(press(&mut app, KeyCode::Enter, 0).is_empty());
-        assert_eq!(app.tab, Tab::Home);
-    }
-
-    /// The failure line follows the newest Recording. A saved Nari Labs key
-    /// ends it for the Recordings so far; a later failure brings it back.
-    #[test]
-    fn the_failure_line_follows_the_newest_recording_until_the_key_is_fixed() {
-        let failing = |app: &App| matches!(app.home_notice(), Some(HomeNotice::Failure { .. }));
-        let refused = |ms| vec![nari_failed(ms, NarilabsFailure::Rejected, None)];
-        let save_key = |app: &mut App| {
-            app.key_in_check = Some(Provider::Narilabs);
-            let saved = Reply::KeyChecked {
-                kind: Tone::Success,
-                text: "saved".to_owned(),
-            };
-            let _ = update(app, Msg::Reply(saved), at(1));
-        };
-        let mut app = ready_app();
-        with_history(&mut app, refused(1));
-        assert!(failing(&app));
-        // A newer Recording that worked clears it.
-        with_history(
-            &mut app,
-            vec![
-                item(Some("hello"), None),
-                nari_failed(0, NarilabsFailure::Unreachable, None),
-            ],
-        );
-        assert!(!failing(&app));
-
-        with_history(&mut app, refused(1));
-        assert!(failing(&app));
-        save_key(&mut app);
-        assert!(!failing(&app));
-        with_history(&mut app, refused(2));
-        assert!(failing(&app));
-
-        // The fix counts even before the history has loaded.
-        let mut app = ready_app();
-        app.history = None;
-        save_key(&mut app);
-        with_history(&mut app, refused(1));
-        assert!(!failing(&app));
     }
 }

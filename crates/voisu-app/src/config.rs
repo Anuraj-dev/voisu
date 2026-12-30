@@ -1075,17 +1075,6 @@ fn merge_switch(existing: &str, key: &str, on: bool) -> String {
 /// `existing` with the root `key` replaced by one `key = value` line at the
 /// end of the root table; `value` is already a TOML literal.
 fn merge_root_value(existing: &str, key: &str, value: &str) -> String {
-    merge_root_value_with_comment(existing, key, value, None)
-}
-
-/// [`merge_root_value`], with `comment` (and any earlier copy of it in the
-/// root table) placed directly above the key.
-fn merge_root_value_with_comment(
-    existing: &str,
-    key: &str,
-    value: &str,
-    comment: Option<&str>,
-) -> String {
     let mut lines: Vec<&str> = Vec::new();
     let mut root_end = None;
     for line in existing.lines() {
@@ -1094,10 +1083,9 @@ fn merge_root_value_with_comment(
             root_end = Some(lines.len());
         }
         let is_root_key = root_end.is_none()
-            && (trimmed
+            && trimmed
                 .split_once('=')
-                .is_some_and(|(name, _)| names_key(name, key))
-                || comment.is_some_and(|comment| line.trim() == comment));
+                .is_some_and(|(name, _)| names_key(name, key));
         if !is_root_key {
             lines.push(line);
         }
@@ -1108,9 +1096,6 @@ fn merge_root_value_with_comment(
     }
     let setting = format!("{key} = {value}");
     lines.insert(insert_at, &setting);
-    if let Some(comment) = comment {
-        lines.insert(insert_at, comment);
-    }
     let mut out = lines.join("\n");
     out.push('\n');
     out

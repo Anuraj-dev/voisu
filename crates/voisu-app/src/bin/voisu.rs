@@ -4,12 +4,10 @@ use std::process::ExitCode;
 use voisu_app::config::{DeliveryMode, RenderingPolicy, StoredDelivery, Switch, Tone, WritingMode};
 use voisu_app::doctor::DoctorRow;
 use voisu_app::service::{UserServiceAction, manage_user_service};
-use voisu_app::setup::KeyValidator;
 use voisu_app::system::{ProviderHttpClient, SecretToolStore};
 use voisu_core::{
     AsrMode, BoundaryError, BoundaryFuture, BoundaryKind, Command, Credential, ExportCorrelationId,
-    NarilabsFailure, Provider, ProviderAuthenticator, ReadinessStatus, ReplayFixturePath, Response,
-    SecretStore,
+    Provider, ProviderAuthenticator, ReadinessStatus, ReplayFixturePath, Response, SecretStore,
 };
 
 enum CliAction {
@@ -289,7 +287,7 @@ const DOCTOR_VALUE_WIDTH: usize = 20;
 
 /// Print every doctor check as one terse line. A runnable action prints on its
 /// own indented line only on FAIL; WARN and OFF keep to one line, with any
-/// guidance behind --verbose. A row's note always prints beneath it.
+/// guidance behind --verbose.
 fn print_doctor_rows(rows: &[DoctorRow], verbose: bool) {
     for row in rows {
         let value = row.value.as_deref().unwrap_or("");
@@ -305,9 +303,6 @@ fn print_doctor_rows(rows: &[DoctorRow], verbose: bool) {
             && let Some(action) = &row.action
         {
             println!("    {action}");
-        }
-        if let Some(note) = &row.note {
-            println!("    {note}");
         }
         if verbose {
             println!("    ({})", row.detail);
@@ -790,16 +785,6 @@ fn key_check(provider: Provider) -> ExitCode {
         Ok(credential) => credential,
         Err(error) => return fail(4, error.public_message()),
     };
-    if provider == Provider::Narilabs {
-        let status = voisu_app::setup::LiveKeyValidator.validate(provider, &credential);
-        return match NarilabsFailure::from_key_status(status) {
-            None => {
-                println!("{} key works", provider.cli_label());
-                ExitCode::SUCCESS
-            }
-            Some(failure) => fail(4, failure.key_check_message()),
-        };
-    }
     let mut authenticator = ProviderHttpClient;
     match block_on(ProviderAuthenticator::verify(
         &mut authenticator,
@@ -819,7 +804,7 @@ fn key_check(provider: Provider) -> ExitCode {
 /// to completion with a minimal current-thread Tokio runtime.
 fn block_on<T>(future: BoundaryFuture<'_, T>) -> Result<T, BoundaryError> {
     tokio::runtime::Builder::new_current_thread()
-        .enable_all()
+        .enable_time()
         .build()
         .map_err(|_| {
             BoundaryError::new(BoundaryKind::ProviderAuthentication, "runtime unavailable")
@@ -887,11 +872,6 @@ fn parse_command() -> Result<CliAction, String> {
             Switch::UpdateCheck,
             Some(parse_on_off(state, "update-check")?),
         )),
-        [command, ..] if command == "cloud-model" => Err(
-            "Cloud has one model now, so there is nothing to choose; for fewer mistakes, \
-             add a Nari Labs key: voisu key set narilabs"
-                .to_owned(),
-        ),
         [command] if command == "star" => Ok(CliAction::Star),
         [command] if command == "local-unload" => Ok(CliAction::LocalUnload(None)),
         [command, after] if command == "local-unload" => Ok(CliAction::LocalUnload(Some(
@@ -1046,8 +1026,12 @@ fn parse_provider(value: &str) -> Result<Provider, String> {
     match value {
         "groq" => Ok(Provider::Groq),
         "deepgram" => Ok(Provider::Deepgram),
-        "narilabs" => Ok(Provider::Narilabs),
-        _ => Err("provider must be groq, deepgram or narilabs".to_owned()),
+        "narilabs" => Err(
+            "Nari Labs' speech service ends on January 1, 2027, so Cloud uses Groq and Deepgram; \
+             add those keys with: voisu setup"
+                .to_owned(),
+        ),
+        _ => Err("provider must be groq or deepgram".to_owned()),
     }
 }
 
@@ -1065,11 +1049,9 @@ commands:
   history [--json|--verbose]    list recent Recordings
   export <recording-id>         print one Recording's details for a bug report
   doctor [--verbose|-v]         check that everything works
-  key set <groq|deepgram|narilabs>
-                                save a key (reads it from standard input)
-  key check <groq|deepgram|narilabs>
-                                check that a saved key works
-  deepgram <on|off>             use Deepgram alongside Nari Labs or Groq
+  key set <groq|deepgram>       save a key (reads it from standard input)
+  key check <groq|deepgram>     check that a saved key works
+  deepgram <on|off>             use Deepgram alongside Groq
   engine <local|cloud>          transcribe on this computer or online
   delivery [paste|copy]         paste the text for you, or only copy it
   writing [clean|exact]         fix grammar and misheard words, or keep your words as spoken

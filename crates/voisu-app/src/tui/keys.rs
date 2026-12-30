@@ -36,8 +36,6 @@ pub enum Context {
         restart: bool,
         /// The star prompt line shows: `s` stars, `x` closes it.
         star: bool,
-        /// The Nari Labs line shows: `x` dismisses it.
-        intro: bool,
     },
     History {
         has_records: bool,
@@ -114,8 +112,6 @@ pub enum Action {
     Star,
     /// Close the star nudge: for 30 days the first time, for good the second.
     CloseStar,
-    /// Dismisses the Nari Labs line on Home for good.
-    DismissNotice,
 }
 
 /// One row of the table: how it reads, and which keys do what.
@@ -318,7 +314,6 @@ pub fn bindings(context: &Context) -> Vec<Binding> {
             checks,
             restart: can_restart,
             star,
-            intro,
         } => {
             let mut rows = Vec::new();
             if let Some(fix) = fix {
@@ -348,17 +343,6 @@ pub fn bindings(context: &Context) -> Vec<Binding> {
                 rows.push(Binding {
                     in_footer: false,
                     ..simple('x', "x", "close the star request", Action::CloseStar)
-                });
-            }
-            if *intro {
-                rows.push(Binding {
-                    in_footer: false,
-                    ..simple(
-                        'x',
-                        "x",
-                        "dismiss the Nari Labs line",
-                        Action::DismissNotice,
-                    )
                 });
             }
             rows.push(help());
@@ -519,14 +503,12 @@ pub(super) fn every_context() -> Vec<Context> {
     for fix in [None, Some("Run setup"), Some("Restart Voisu")] {
         for checks in [false, true] {
             for restart in [false, true] {
-                // The star and the Nari Labs lines never show together.
-                for (star, intro) in [(false, false), (true, false), (false, true)] {
+                for star in [false, true] {
                     contexts.push(Context::Home {
                         fix,
                         checks,
                         restart,
                         star,
-                        intro,
                     });
                 }
             }
@@ -583,7 +565,6 @@ mod tests {
             checks: false,
             restart: true,
             star: true,
-            intro: false,
         })
         .iter()
         .map(|hint| format!("{} {}", hint.keys, hint.label))
@@ -614,7 +595,6 @@ mod tests {
                     checks,
                     restart: true,
                     star: false,
-                    intro: false,
                 };
                 assert_eq!(action_for(&context, letter('r')), Some(Action::Restart));
             }

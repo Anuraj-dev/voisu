@@ -115,13 +115,6 @@ pub struct Settings {
         skip_serializing_if = "is_auto"
     )]
     pub local_model: LocalModel,
-    /// The one-time Home notice about the Nari Labs key was answered, or
-    /// Setup already asked for the key. Not written until then.
-    #[serde(
-        deserialize_with = "lenient",
-        skip_serializing_if = "std::ops::Not::not"
-    )]
-    pub nari_offer_done: bool,
 }
 
 fn is_auto(model: &LocalModel) -> bool {
@@ -235,7 +228,6 @@ impl Default for Settings {
             keep_mic_ready: KeepMicReady::WhileRunning,
             mode: Mode::Cloud,
             local_model: LocalModel::Auto,
-            nari_offer_done: false,
         }
     }
 }
@@ -696,18 +688,6 @@ mod tests {
             Mode::Cloud
         };
         assert_eq!(Mode::Local.effective(), expected);
-    }
-
-    #[test]
-    fn a_file_with_the_retired_cloud_model_still_loads_and_drops_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        fs::write(&path, r#"{"auto_paste": false, "cloud_model": "instant"}"#).unwrap();
-        let settings = Settings::load(&path);
-        assert!(!settings.auto_paste);
-        assert!(!settings.nari_offer_done);
-        settings.save(&path).unwrap();
-        assert!(!fs::read_to_string(&path).unwrap().contains("cloud_model"));
     }
 
     #[test]

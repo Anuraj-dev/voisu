@@ -37,16 +37,14 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_opener::OpenerExt as _;
 use voisu_cloud::ProviderHttpClient;
-use voisu_core::{
-    NARILABS_KEY_BENEFIT, NARILABS_OFFER, NarilabsFailure, Provider, SecretStore, Tone,
-};
+use voisu_core::{Provider, SecretStore, Tone};
 
 #[cfg(any(windows, target_os = "macos"))]
 use platform::hotkey::{is_dead_key, key_label};
 use platform::permissions::{self, Pane, Permissions};
 use platform::secrets::CredentialManagerStore;
 use settings::{KeepMicReady, OverlayPosition, Settings};
-use setup::{KEY_STORE, KeyInput, KeyInputs, KeyResult};
+use setup::{KeyInputs, KeyResult};
 use star_prompt::StarPrompt;
 use trigger_key::TriggerChord;
 
@@ -70,10 +68,9 @@ pub struct AppState {
     tray: OnceLock<tray::TrayHandles>,
 }
 
-/// Whether the stored keys can dictate with Cloud.
 pub(crate) fn keys_ready() -> bool {
     let mut store = CredentialManagerStore;
-    setup::keys_ready(|provider| store.has_key(provider))
+    store.has_key(Provider::Groq) && store.has_key(Provider::Deepgram)
 }
 
 /// Puts the tray's ready state in step with the keys and the chosen mode.
@@ -124,16 +121,6 @@ pub(crate) fn apply_autostart(app: &AppHandle, enabled: bool) -> bool {
 struct UiState {
     groq_saved: bool,
     deepgram_saved: bool,
-    narilabs_saved: bool,
-    /// What a Nari Labs key buys, shared with Linux.
-    nari_benefit: &'static str,
-    /// The one-time Home notice offering a Nari Labs key, while it is due.
-    nari_offer: Option<&'static str>,
-    /// What the last Cloud Recording lost at Nari Labs.
-    nari_failure: Option<&'static str>,
-    /// Every Nari runtime message, so Home's hero never repeats one as a
-    /// generic failure detail.
-    nari_failure_messages: Vec<&'static str>,
     autostart: bool,
     version: String,
     auto_paste: bool,
@@ -271,22 +258,10 @@ const PLATFORM: &str = if cfg!(target_os = "macos") {
 fn get_state(app: AppHandle) -> UiState {
     let mut store = CredentialManagerStore;
     let settings = app.state::<AppState>().settings.lock().unwrap().clone();
-    let cloud = settings.mode.effective() == settings::Mode::Cloud;
-    let narilabs_saved = store.has_key(Provider::Narilabs);
     let (last_overlay_move, overlay_moving) = overlay::last_move(&app);
     UiState {
         groq_saved: store.has_key(Provider::Groq),
         deepgram_saved: store.has_key(Provider::Deepgram),
-        narilabs_saved,
-        nari_benefit: NARILABS_KEY_BENEFIT,
-        nari_offer: (cloud && !settings.nari_offer_done && !narilabs_saved && keys_ready())
-            .then_some(NARILABS_OFFER),
-        nari_failure: engine::nari_failure(&app)
-            .filter(|_| cloud)
-            .map(engine::NariFailure::message),
-        nari_failure_messages: NarilabsFailure::ALL
-            .map(NarilabsFailure::runtime_message)
-            .to_vec(),
         autostart: autostart_enabled(&app),
         version: app.package_info().version.to_string(),
         auto_paste: settings.auto_paste,
@@ -600,50 +575,36 @@ fn notify_star(app: &AppHandle) {
 #[derive(Serialize)]
 struct SaveOutcome {
     saved: bool,
-    /// One result per provider this save involved; `null` for the others.
-    groq: Option<KeyResult>,
-    deepgram: Option<KeyResult>,
-    narilabs: Option<KeyResult>,
+    groq: KeyResult,
+    deepgram: KeyResult,
 }
 
-/// Checks and stores pasted keys. `setup` also requires Groq and Deepgram, so
-/// it finishes able to dictate; the API keys page checks and stores only what
-/// was pasted.
 #[tauri::command]
 async fn save_keys(
     app: AppHandle,
     groq: Option<String>,
     deepgram: Option<String>,
-    narilabs: Option<String>,
-    setup: bool,
 ) -> Result<SaveOutcome, String> {
     let mut store = CredentialManagerStore;
-    let mut input = |pasted: Option<String>, provider: Provider| KeyInput {
-        pasted,
-        saved: store.has_key(provider),
-    };
     let inputs = KeyInputs {
-        groq: input(groq, Provider::Groq),
-        deepgram: input(deepgram, Provider::Deepgram),
-        narilabs: input(narilabs, Provider::Narilabs),
-        required: if setup { setup::REQUIRED } else { &[] },
+        groq,
+        deepgram,
+        groq_saved: store.has_key(Provider::Groq),
+        deepgram_saved: store.has_key(Provider::Deepgram),
     };
     let evaluation = setup::evaluate(inputs, |provider, credential| async move {
         ProviderHttpClient.check(provider, credential).await
     })
     .await;
-    let state_of = |result: &Option<KeyResult>| result.as_ref().map(|result| result.state);
     // Statuses only: the outcome never includes key material.
     tracing::info!(
-        groq = ?state_of(&evaluation.groq),
-        deepgram = ?state_of(&evaluation.deepgram),
-        narilabs = ?state_of(&evaluation.narilabs),
+        groq = ?evaluation.groq.state,
+        deepgram = ?evaluation.deepgram.state,
         "key check"
     );
 
-    let all_pass = evaluation.all_pass();
-    let mut saved = !evaluation.to_store.is_empty();
-    let mut written = Vec::new();
+    let saved = !evaluation.to_store.is_empty();
+    let mut written = 0;
     let mut failed = None;
     for (provider, credential) in evaluation.to_store {
         if let Err(error) = store.replace(provider, credential) {
@@ -655,52 +616,37 @@ async fn save_keys(
             failed = Some(provider);
             break;
         }
-        written.push(provider);
+        written += 1;
+    }
+    if written > 0 {
+        tracing::info!(written, "keys saved");
+        on_keys_saved(&app);
     }
     if let Some(provider) = failed {
-        if !written.is_empty() {
-            on_keys_saved(&app);
-        }
-        let also = if written.is_empty() {
-            ""
-        } else {
+        let also = if written > 0 {
             " The other key was saved."
+        } else {
+            ""
         };
         return Err(format!(
             "{KEY_STORE} refused to save the {} key.{also}",
             setup::provider_name(provider)
         ));
     }
-    // Setup asked for the Nari Labs key already, so Home does not ask again.
-    if setup && all_pass {
-        try_update_settings(&app, |settings| settings.nari_offer_done = true)?;
-        saved = true;
-    }
-    // A new Nari key may fix what the Home failure line shows.
-    if written.contains(&Provider::Narilabs) {
-        engine::set_nari_failure(&app, None);
-    }
-    if saved {
-        tracing::info!(written = written.len(), "keys saved");
-        on_keys_saved(&app);
-    }
     Ok(SaveOutcome {
         saved,
         groq: evaluation.groq,
         deepgram: evaluation.deepgram,
-        narilabs: evaluation.narilabs,
     })
 }
 
-/// Answers the one-time Home notice about the Nari Labs key, for good.
-#[tauri::command]
-fn dismiss_nari_offer(app: AppHandle) -> Result<(), String> {
-    try_update_settings(&app, |settings| settings.nari_offer_done = true)?;
-    let _ = app.emit(STATE_CHANGED, ());
-    Ok(())
-}
+const KEY_STORE: &str = if cfg!(target_os = "macos") {
+    "The macOS Keychain"
+} else {
+    "Windows Credential Manager"
+};
 
-/// After keys are written: refresh the tray and, once the keys can dictate
+/// After keys are written: refresh the tray and, once both keys are stored
 /// for the first time, switch Start at login on. The default counts as
 /// applied only when Windows confirms it, so a failed write retries on the
 /// next save.
@@ -729,7 +675,6 @@ fn set_autostart(app: AppHandle, enabled: bool) -> bool {
 enum KeyPage {
     Groq,
     Deepgram,
-    Narilabs,
 }
 
 /// Opens a fixed provider page; the webview cannot choose the URL.
@@ -738,7 +683,6 @@ fn open_key_page(app: AppHandle, provider: KeyPage) -> Result<(), String> {
     let url = match provider {
         KeyPage::Groq => "https://console.groq.com/keys",
         KeyPage::Deepgram => "https://console.deepgram.com/",
-        KeyPage::Narilabs => "https://app.narilabs.com/keys",
     };
     app.opener()
         .open_url(url, None::<&str>)
@@ -858,7 +802,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             save_keys,
-            dismiss_nari_offer,
             set_autostart,
             set_auto_paste,
             start_overlay_move,

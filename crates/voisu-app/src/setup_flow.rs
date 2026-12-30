@@ -10,8 +10,9 @@ use voisu_core::{AsrMode, KeyDiagnosis, Provider, SecretStore};
 
 use crate::local_model::HostHardware;
 use crate::setup::{
-    HyprlandSetupOutcome, LiveHyprlandSetupActions, LiveKeyValidator, SETUP_COMPLETE_MESSAGE,
-    SetupOutcome, StdioWizard, WizardIo, run_consented_local_setup, run_hyprland_setup, run_setup,
+    HyprlandSetupOutcome, LiveHyprlandSetupActions, LiveKeyValidator, ProviderOutcome,
+    SETUP_COMPLETE_MESSAGE, SetupOutcome, StdioWizard, WizardIo, run_consented_local_setup,
+    run_hyprland_setup, run_setup,
 };
 use crate::setup_consented::{
     ConsentedInstallStep, SystemCommandRunner, ask_cloud_after_local,
@@ -70,7 +71,7 @@ pub trait SetupQuestions {
         groq: &KeyDiagnosis,
         declined_marker: Option<&Path>,
     ) -> bool;
-    /// The Cloud keys: keep, enter, check and store each one.
+    /// The Groq and Deepgram keys: keep, enter, check and store each one.
     fn cloud_keys(&mut self) -> SetupOutcome;
     /// Delivery, the Trigger Key and the services on Hyprland.
     fn hyprland(&mut self, config: &Path) -> Result<HyprlandSetupOutcome, String>;
@@ -285,7 +286,13 @@ pub fn run(q: &mut dyn SetupQuestions, interactive: bool, wizard_only: bool) -> 
     }
     // A run that stored/kept no usable key (every provider skipped or its store
     // failed) did not accomplish setup's job, so it must not report success.
-    if !outcome.has_cloud_keys(crate::config::deepgram_enabled()) {
+    let usable = |outcome: ProviderOutcome| {
+        matches!(
+            outcome,
+            ProviderOutcome::Stored | ProviderOutcome::Kept | ProviderOutcome::StoredUnverified
+        )
+    };
+    if !usable(outcome.deepgram) && !usable(outcome.groq) {
         return SETUP_INCOMPLETE;
     }
     if wizard_only {
