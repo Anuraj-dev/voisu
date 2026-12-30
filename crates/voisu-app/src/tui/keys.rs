@@ -36,7 +36,7 @@ pub enum Context {
         restart: bool,
         /// The star prompt line shows: `s` stars, `x` closes it.
         star: bool,
-        /// The Instant introduction line shows: `x` dismisses it.
+        /// The Nari Labs line shows: `x` dismisses it.
         intro: bool,
     },
     History {
@@ -114,7 +114,7 @@ pub enum Action {
     Star,
     /// Close the star nudge: for 30 days the first time, for good the second.
     CloseStar,
-    /// Dismisses the Instant introduction on Home for good.
+    /// Dismisses the Nari Labs line on Home for good.
     DismissNotice,
 }
 
@@ -356,7 +356,7 @@ pub fn bindings(context: &Context) -> Vec<Binding> {
                     ..simple(
                         'x',
                         "x",
-                        "dismiss the Instant introduction",
+                        "dismiss the Nari Labs line",
                         Action::DismissNotice,
                     )
                 });
@@ -519,7 +519,7 @@ pub(super) fn every_context() -> Vec<Context> {
     for fix in [None, Some("Run setup"), Some("Restart Voisu")] {
         for checks in [false, true] {
             for restart in [false, true] {
-                // The star and the Instant lines never show together.
+                // The star and the Nari Labs lines never show together.
                 for (star, intro) in [(false, false), (true, false), (false, true)] {
                     contexts.push(Context::Home {
                         fix,

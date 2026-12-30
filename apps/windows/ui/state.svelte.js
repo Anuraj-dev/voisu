@@ -10,15 +10,13 @@ export const ui = $state({
     groqSaved: false,
     deepgramSaved: false,
     narilabsSaved: false,
-    // 'accurate' (Groq + Deepgram) | 'instant' (Nari Labs).
-    cloudModel: 'accurate',
-    // [{ id, label, subtitle }] and the key prompt, shared with Linux.
-    cloudModels: [],
-    instantKeyPrompt: '',
-    // { reason: 'rejected' | 'no_credits' | 'unreachable', message } while
-    // Instant runs and its last Recording failed at Nari Labs.
-    instantFailure: null,
-    instantFailureMessages: [],
+    // What a Nari Labs key buys, and the one-time Home notice offering it
+    // (null once answered or saved). Both worded by the backend.
+    nariBenefit: '',
+    nariOffer: null,
+    // What the last Cloud Recording lost at Nari Labs, or null.
+    nariFailure: null,
+    nariFailureMessages: [],
     autostart: false,
     version: '',
     autoPaste: true,
@@ -78,9 +76,9 @@ export const ui = $state({
   wordsDraft: '',
   // The sidebar page: home | dictation | words | keys | general | whats-new
   page: 'home',
-  // What's new's "Try Instant" was pressed: Dictation opens the Instant key
-  // field once, then clears this.
-  instantPrompt: false,
+  // "Add key" was pressed on Home or What's new: API keys opens this
+  // provider's field once, then clears it.
+  addKey: null,
   // Setup was left for Local mode (Windows), which needs no keys. Until
   // Local is chosen, this launch shows the pages anyway.
   skipSetup: false,
@@ -145,17 +143,16 @@ export async function installUpdate() {
 // The pending update's notes for this platform, or [] when it has none.
 export const pendingNotes = () => itemsFor(ui.app.updateNotes, ui.app.platform);
 
-// The keys the chosen Cloud model dictates with are all saved.
-export const keysReady = () =>
-  ui.app.cloudModel === 'instant' ? ui.app.narilabsSaved : ui.app.groqSaved && ui.app.deepgramSaved;
+// The saved keys can dictate with Cloud.
+export const keysReady = () => ui.app.narilabsSaved || (ui.app.groqSaved && ui.app.deepgramSaved);
 
-// "Try Instant" shows only where switching would change what dictation uses.
-export const offerInstant = () => ui.app.cloudModel !== 'instant' && ui.app.mode !== 'local';
+// Adding a Nari Labs key would change what dictation uses.
+export const offerNariKey = () => !ui.app.narilabsSaved && ui.app.mode !== 'local';
 
-// What's new's "Try Instant": Dictation with the Instant key field open.
-export function tryInstant() {
-  ui.instantPrompt = true;
-  ui.page = 'dictation';
+// Opens API keys with the Nari Labs field ready to paste into.
+export function addNariKey() {
+  ui.addKey = 'narilabs';
+  ui.page = 'keys';
 }
 
 // Local mode dictates without the Cloud keys, so it skips Setup too.

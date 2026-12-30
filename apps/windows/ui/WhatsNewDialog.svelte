@@ -4,7 +4,7 @@
   // the backdrop) calls `onclose`, which records the version as seen.
   import { onMount } from 'svelte';
   import { byKind } from './whats-new.js';
-  import { tryInstant, offerInstant } from './state.svelte.js';
+  import { addNariKey, offerNariKey } from './state.svelte.js';
   import Logo from './Logo.svelte';
 
   let { releases, version, onclose, onseeall } = $props();
@@ -27,9 +27,9 @@
   }
 
   // Closing records the notes as seen, as Got it does.
-  function tryIt() {
+  function addKey() {
     dialog.close();
-    tryInstant();
+    addNariKey();
   }
 </script>
 
@@ -52,8 +52,8 @@
             {#each group.items as item, i (i)}
               <li>
                 {item.text}
-                {#if item.action === 'try-instant' && offerInstant()}
-                  <button type="button" class="pill try" onclick={tryIt}>Try Instant</button>
+                {#if item.action === 'add-nari-key' && offerNariKey()}
+                  <button type="button" class="pill try" onclick={addKey}>Add key</button>
                 {/if}
               </li>
             {/each}

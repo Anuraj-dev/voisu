@@ -24,9 +24,7 @@ commands:
                                 save a key (reads it from standard input)
   key check <groq|deepgram|narilabs>
                                 check that a saved key works
-  deepgram <on|off>             use Deepgram alongside Groq
-  cloud-model [accurate|instant]
-                                Groq and Deepgram, or Nari Labs alone (faster)
+  deepgram <on|off>             use Deepgram alongside Nari Labs or Groq
   engine <local|cloud>          transcribe on this computer or online
   delivery [paste|copy]         paste the text for you, or only copy it
   writing [clean|exact]         fix grammar and misheard words, or keep your words as spoken

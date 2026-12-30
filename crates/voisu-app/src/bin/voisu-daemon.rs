@@ -20,7 +20,7 @@ use voisu_app::asr_mode;
 use voisu_app::asr_mode_queue::AsrModeQueue;
 use voisu_app::audio_level::{LevelRegistry, LevelRing};
 use voisu_app::cloud_ownership;
-use voisu_app::config::{CloudModel, DeliveryMode, RenderingPolicy, Tone, WritingMode};
+use voisu_app::config::{DeliveryMode, RenderingPolicy, Tone, WritingMode};
 use voisu_app::daemon_lock::SingleInstance;
 use voisu_app::dpr_cloud::DprCloudClient;
 use voisu_app::dpr_pipeline::{
@@ -47,7 +47,7 @@ use voisu_app::system::{
 };
 use voisu_core::{
     ActiveCapture, AsrMode, AudioCapture, AudioChunk, BoundaryError, BoundaryFuture, BoundaryKind,
-    CancelRegistry, CaptureLimit, CapturedAudio, Command, DaemonReadiness, DaemonState,
+    CancelRegistry, CaptureLimit, CapturedAudio, CloudRoute, Command, DaemonReadiness, DaemonState,
     DeadlineClock, DeliveryAdapter, DeliveryMethod, DeliveryOutcome, DiagnosticPage,
     DiagnosticRecord, DiagnosticStore, DprDiagnostic, EnglishEligibilityOutcome,
     IntentReconstructionDiagnostic, LifecycleEvidence, LifecycleStage, MergeResult,
@@ -569,12 +569,11 @@ async fn actor_loop(
     // when OFF (via `voisu deepgram off` or VOISU_DISABLE_DEEPGRAM) the Deepgram
     // adapter is a no-network stand-in so `begin_recording` never opens a Deepgram
     // stream and the completion barrier waits on Groq alone.
-    // On Instant, Nari Labs rides the second slot alone and Deepgram is the
-    // same no-network stand-in as `voisu deepgram off`. The Cloud model is
-    // reread at every Cloud admission below, which recomputes this.
+    // Where Nari Labs runs alone, Deepgram is the same no-network stand-in as
+    // `voisu deepgram off`. The route is decided by the saved keys at the
+    // first Cloud admission below, which recomputes this.
     let deepgram_setting = voisu_app::config::deepgram_enabled();
-    adopt_cloud_model(voisu_app::config::cloud_model());
-    let mut deepgram_enabled = deepgram_setting && single_provider().is_none();
+    let mut deepgram_enabled = deepgram_setting;
     // Delivery mode was resolved once before the actor started. A running
     // daemon keeps that choice until its next restart.
     // Production adapters are built only at a Recording or replay boundary,
@@ -588,7 +587,7 @@ async fn actor_loop(
     // The processing supervisor cannot inspect task-local provider state after a
     // panic, so retain the providers configured for this Recording beside the
     // actor-owned adapters and pass that list into every supervised stop path.
-    let mut configured_providers = vec![Provider::Deepgram, second_provider()];
+    let mut configured_providers = vec![Provider::Deepgram, cloud_route().partner()];
     let mut validator: Option<Box<dyn TranscriptValidator>> =
         Some(build_validator(controlled, &reaper));
     let mut delivery: Option<Box<dyn DeliveryAdapter>> = Some(initial_delivery);
@@ -703,6 +702,7 @@ async fn actor_loop(
                         asr_mode::CaptureKind::Replay,
                         state_label(&state),
                         active_asr_mode(&state),
+                        deepgram_setting,
                     );
                     state = ActorState::Admitting {
                         token,
@@ -737,6 +737,7 @@ async fn actor_loop(
                         asr_mode::CaptureKind::Start,
                         state_label(&state),
                         active_asr_mode(&state),
+                        deepgram_setting,
                     );
                     state = ActorState::Admitting {
                         token,
@@ -844,21 +845,20 @@ async fn actor_loop(
                     ));
                     continue;
                 }
-                // The Cloud model applies from this Recording boundary on. A
-                // change swaps the validator and drops adapters built for the
-                // other model; production adapters are rebuilt per Recording.
-                if admitted_mode == AsrMode::Cloud
-                    && adopt_cloud_model(voisu_app::config::cloud_model())
-                {
-                    deepgram_enabled = deepgram_setting && single_provider().is_none();
-                    configured_providers = vec![Provider::Deepgram, second_provider()];
+                // A saved or removed key applies from this Recording boundary
+                // on. A new route swaps the validator and drops adapters built
+                // for the other one; production adapters are rebuilt per
+                // Recording.
+                if admitted_mode == AsrMode::Cloud && adopt_cloud_route() {
+                    deepgram_enabled = deepgram_setting && !cloud_route().is_single();
+                    configured_providers = vec![Provider::Deepgram, cloud_route().partner()];
                     validator = Some(build_validator(controlled, &reaper));
                     deepgram = None;
                     groq = None;
                 }
                 // A single Provider makes no Groq grammar or DPR call; both
                 // stay unconstructed, and network-free formatting still runs.
-                if admitted_mode == AsrMode::Cloud && single_provider().is_some() {
+                if admitted_mode == AsrMode::Cloud && cloud_route().is_single() {
                     grammar_adapter = None;
                     dpr_client = None;
                 } else if admitted_mode == AsrMode::Cloud {
@@ -1065,7 +1065,7 @@ async fn actor_loop(
                         // and handed to both request builders.
                         let transcription_language = voisu_app::config::transcription_language();
                         let mut language_declarations =
-                            vec![(second_provider(), transcription_language.clone())];
+                            vec![(cloud_route().partner(), transcription_language.clone())];
                         if deepgram_enabled {
                             language_declarations
                                 .push((Provider::Deepgram, transcription_language.clone()));
@@ -1435,7 +1435,7 @@ async fn actor_loop(
                                 .provider_stream
                                 .as_ref()
                                 .map(|stream| stream.provider());
-                            for provider in [Provider::Deepgram, second_provider()] {
+                            for provider in [Provider::Deepgram, cloud_route().partner()] {
                                 if record
                                     .provider_failures
                                     .iter()
@@ -1861,8 +1861,12 @@ fn enqueue_capture_admission(
     kind: asr_mode::CaptureKind,
     daemon_state: DaemonState,
     active: Option<AsrMode>,
+    deepgram_setting: bool,
 ) {
     queue.admit(kind, daemon_state, active, move |result| {
+        if matches!(result, Ok(AsrMode::Cloud)) {
+            refresh_saved_route(deepgram_setting);
+        }
         let _ = actor.blocking_send(ActorMessage::CaptureAdmitted { token, result });
     });
 }
@@ -2239,40 +2243,50 @@ fn build_deepgram_provider(
     }
 }
 
-/// The Cloud model of the current (or last) Cloud Recording, as an index into
-/// `CloudModel::ALL`. The actor sets it from the config file when it admits a
-/// Cloud Recording or replay, so a change applies at the next Recording
-/// boundary. Admission happens only from Idle, so at most one Recording is in
-/// flight and every reader during it, including the filesystem-free rebuild
-/// tails, sees the model it started with.
-static CLOUD_MODEL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The route of the current (or last) Cloud Recording. The actor sets it when
+/// it admits a Cloud Recording or replay. Admission happens only from Idle, so
+/// at most one Recording is in flight and every reader during it, including
+/// the filesystem-free rebuild tails, sees the route it started with.
+static CLOUD_ROUTE: std::sync::Mutex<CloudRoute> = std::sync::Mutex::new(CloudRoute::GroqDeepgram);
 
-fn cloud_model() -> CloudModel {
-    CloudModel::ALL
-        .get(CLOUD_MODEL.load(std::sync::atomic::Ordering::SeqCst))
-        .copied()
-        .unwrap_or_default()
+/// The route the saved keys gave when last read, for the next Cloud Recording.
+static SAVED_ROUTE: std::sync::Mutex<CloudRoute> = std::sync::Mutex::new(CloudRoute::GroqDeepgram);
+
+/// How long a Recording waits for the saved keys. A working keyring answers in
+/// about 10 ms. One that is locked or missing can take seconds; the Recording
+/// then starts on the last known route and the answer serves the next one.
+const ROUTE_READ_WAIT: Duration = Duration::from_millis(250);
+
+fn cloud_route() -> CloudRoute {
+    *CLOUD_ROUTE.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Makes `model` this Recording's Cloud model. Returns whether it changed.
-fn adopt_cloud_model(model: CloudModel) -> bool {
-    let index = CloudModel::ALL
-        .iter()
-        .position(|candidate| *candidate == model)
-        .unwrap_or_default();
-    CLOUD_MODEL.swap(index, std::sync::atomic::Ordering::SeqCst) != index
+/// Rereads the saved keys, so a key added or removed applies from the next
+/// Recording. Blocks, so it runs on the admission queue, never on the actor.
+fn refresh_saved_route(deepgram_setting: bool) {
+    let (done, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let saved = voisu_app::cloud_route::from_saved_keys(
+            &mut voisu_app::system::SecretToolStore,
+            deepgram_setting,
+        );
+        *SAVED_ROUTE.lock().unwrap_or_else(|p| p.into_inner()) = saved;
+        let _ = done.send(());
+    });
+    let _ = read.recv_timeout(ROUTE_READ_WAIT);
 }
 
-/// The Provider that transcribes alone (Nari Labs on Instant), or `None` for
-/// Groq and Deepgram on Accurate.
-fn single_provider() -> Option<Provider> {
-    cloud_model().single_provider()
+/// Makes the saved keys' route this Recording's. Returns whether it changed.
+fn adopt_cloud_route() -> bool {
+    let saved = *SAVED_ROUTE.lock().unwrap_or_else(|p| p.into_inner());
+    let mut route = CLOUD_ROUTE.lock().unwrap_or_else(|p| p.into_inner());
+    std::mem::replace(&mut *route, saved) != saved
 }
 
 /// The Local speech check (Silero VAD) on a Cloud Recording. Groq and
-/// Deepgram have their own no-speech handling; a provider running alone does
-/// not: given room noise the capture's energy gate let through, Nari Labs
-/// reads its session prompt back as the transcript. A refusal ends the Recording the way a silent one
+/// Deepgram have their own no-speech handling; Nari Labs does not: given room
+/// noise the capture's energy gate let through, it reads its session prompt
+/// back as the transcript. A refusal ends the Recording the way a silent one
 /// always has.
 async fn heard_speech(audio: &CapturedAudio) -> bool {
     let pcm = audio.pcm_s16le_mono_16khz().to_vec();
@@ -2295,11 +2309,11 @@ async fn heard_speech(audio: &CapturedAudio) -> bool {
     check.has_speech
 }
 
-/// On Instant every provider failure names Nari Labs and one of its three
-/// runtime categories. One without its own category (a deadline, a panicked
+/// When Nari Labs runs alone, every provider failure names it and one of its
+/// three runtime categories. One without its own category (a deadline, a panicked
 /// stream) reads as unreachable; a rejected key reads as refused.
-fn instant_failure(error: BoundaryError) -> BoundaryError {
-    if single_provider().is_none()
+fn nari_alone_failure(error: BoundaryError) -> BoundaryError {
+    if !cloud_route().is_single()
         || NarilabsFailure::from_runtime_message(error.public_message()).is_some()
     {
         return error;
@@ -2315,16 +2329,11 @@ fn instant_failure(error: BoundaryError) -> BoundaryError {
     }
 }
 
-/// The Provider in the second slot: Nari Labs on Instant, else Groq.
-fn second_provider() -> Provider {
-    single_provider().unwrap_or(Provider::Groq)
-}
-
-/// The validator for cloud Recordings. A single Provider gets the
+/// The validator for cloud Recordings. Nari Labs alone gets the
 /// network-free source-only validator: no reconciliation, repair, or Intent
 /// Reconstruction request.
 fn build_validator(controlled: bool, reaper: &ProviderReaper) -> Box<dyn TranscriptValidator> {
-    if single_provider().is_some() {
+    if cloud_route().is_single() {
         return Box::new(MergeResultValidator::source_only());
     }
     let intent_reconstruction = voisu_app::config::intent_reconstruction_enabled();
@@ -2337,7 +2346,7 @@ fn build_validator(controlled: bool, reaper: &ProviderReaper) -> Box<dyn Transcr
     }
 }
 
-/// Builds the second-slot provider (Groq, or Nari Labs on Instant) from the
+/// Builds the second-slot provider (Groq or Nari Labs) from the
 /// same pre-resolved snapshot as Deepgram. Nari Labs takes the dictionary
 /// prompt as its session `prompt`. Controlled tests do not issue requests, so
 /// their provider has no prompt.
@@ -2349,10 +2358,10 @@ fn build_groq_provider(
 ) -> Box<dyn TranscriptProvider> {
     local_routing::note_cloud_capability_used();
     if controlled {
-        return Box::new(ControlledProvider::from_env(second_provider()));
+        return Box::new(ControlledProvider::from_env(cloud_route().partner()));
     }
-    match single_provider() {
-        Some(Provider::Narilabs) => Box::new(NarilabsProvider::with_prompt_and_language(
+    match cloud_route().partner() {
+        Provider::Narilabs => Box::new(NarilabsProvider::with_prompt_and_language(
             reaper.clone(),
             whisper_prompt,
             language,
@@ -2403,7 +2412,7 @@ fn begin_recording(
                 error,
                 capture: Some(active_capture),
                 provider_stream: Some(deepgram_stream),
-                failed_provider: Some(second_provider()),
+                failed_provider: Some(cloud_route().partner()),
             });
         }
     };
@@ -2805,7 +2814,9 @@ async fn process_recording(
                 }
             }
         }
-        if asr_mode == AsrMode::Cloud && single_provider().is_some() && !heard_speech(&audio).await
+        if asr_mode == AsrMode::Cloud
+            && cloud_route().partner() == Provider::Narilabs
+            && !heard_speech(&audio).await
         {
             let _ = providers.abort().await;
             return Err(BoundaryError::new(
@@ -2816,9 +2827,9 @@ async fn process_recording(
         let english_eligible =
             languages.english_eligibility() == EnglishEligibilityOutcome::Eligible;
         let grammar_enabled = writing_mode == WritingMode::Smart && grammar_adapter.is_some();
-        // DPR reads Groq and Deepgram source evidence; a provider running
-        // alone gets the network-free formatting instead.
-        let dpr_enabled = dpr_enabled && single_provider().is_none();
+        // DPR reads the evidence of two Source Transcripts; Nari Labs alone
+        // gets the network-free formatting instead.
+        let dpr_enabled = dpr_enabled && !cloud_route().is_single();
         let dpr_owns_formatting = dpr_enabled && english_eligible;
         let grammar_credential_needed =
             grammar_enabled && (!dpr_owns_formatting || voisu_app::config::qwen_format_enabled());
@@ -2834,7 +2845,7 @@ async fn process_recording(
                 &reaper,
             )
             .await
-            .map_err(instant_failure)?;
+            .map_err(nari_alone_failure)?;
         provider_failures = completed.provider_failures;
         evidence.provider_timings_ms = completed.timings_ms;
         // Hand the validator the word-level confidence evidence the providers
@@ -2922,17 +2933,7 @@ async fn process_recording(
         evidence.reconciliation_requested = decision.reconciliation_requested;
         evidence.recovery_attempted = decision.recovery_attempted;
         evidence.confidence_arbitration = decision.confidence_arbitration;
-        // A provider running alone writes Hindi in Devanagari and digit
-        // strings as words. Fix both before local formatting, so its casing,
-        // punctuation and number grammar see Latin script and digits. Groq
-        // and Deepgram text is not touched.
-        let validated_text: std::borrow::Cow<'_, str> = if single_provider().is_some() {
-            std::borrow::Cow::Owned(voisu_core::apply_single_provider_fixes(
-                &decision.transcript.0,
-            ))
-        } else {
-            std::borrow::Cow::Borrowed(decision.transcript.0.as_str())
-        };
+        let validated_text = decision.transcript.0.as_str();
         let dictionary_refs: Vec<&str> = dictionary_terms.iter().map(String::as_str).collect();
         // Formatting uses the validated Transcript text, not a re-selected raw
         // source. Compose evidence still comes from sanitized provider sources.
@@ -2948,7 +2949,7 @@ async fn process_recording(
             correlation_id: correlation_id.clone(),
         };
         let delivery_outcome = if let Some(context) = dpr_context {
-            let selected_source = validated_text.as_ref();
+            let selected_source = validated_text;
             let protected_tokens = dpr_protected_tokens(selected_source, &dictionary_terms);
             let protected_token_refs: Vec<&str> =
                 protected_tokens.iter().map(String::as_str).collect();
@@ -3005,7 +3006,7 @@ async fn process_recording(
             };
             let transformed = final_transform_and_deliver(
                 FinalTransformInput {
-                    validated_transcript: validated_text.as_ref(),
+                    validated_transcript: validated_text,
                     writing_mode,
                     languages: &languages,
                     grammar,
@@ -3507,7 +3508,7 @@ fn account_for_missing_providers(
     provider_failures: &mut Vec<ProviderFailure>,
     diagnostic: &str,
 ) {
-    for provider in [Provider::Deepgram, second_provider()] {
+    for provider in [Provider::Deepgram, cloud_route().partner()] {
         let has_source = source_records
             .iter()
             .any(|source| source.provider == provider);
@@ -3680,7 +3681,7 @@ fn rebuild_replay_adapters(
     // Controlled replay builds its stand-in directly: it never notes a cloud
     // capability use, as before Nari Labs existed.
     let second: Box<dyn TranscriptProvider> = if controlled {
-        Box::new(ControlledProvider::from_env(second_provider()))
+        Box::new(ControlledProvider::from_env(cloud_route().partner()))
     } else {
         build_groq_provider(
             false,

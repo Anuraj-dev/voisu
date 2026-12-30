@@ -1,7 +1,7 @@
 <script>
   import { invoke } from '@tauri-apps/api/core';
   import { ui, refresh, keyStoreHint } from '../state.svelte.js';
-  import { PROVIDERS, NARILABS, GLYPH, resultClass } from '../keys.js';
+  import { PROVIDERS, GLYPH, resultClass, openKeyPage } from '../keys.js';
   import ErrorLine from '../ErrorLine.svelte';
 
   // The provider whose key is being replaced, if any. Saved key text is
@@ -14,9 +14,6 @@
   const EMPTY = { groq: null, deepgram: null, narilabs: null };
   let result = $state({ ...EMPTY });
 
-  // Accurate's two keys, then Instant's.
-  const CARDS = [...PROVIDERS, { ...NARILABS, title: 'Nari Labs (for Instant)' }];
-
   function startReplace(provider) {
     replacing = provider;
     newKey = '';
@@ -24,6 +21,14 @@
     error = '';
     result = { ...EMPTY };
   }
+
+  // "Add key" on Home or What's new lands here, also when this page is
+  // already showing.
+  $effect(() => {
+    if (!ui.addKey) return;
+    startReplace(ui.addKey);
+    ui.addKey = null;
+  });
 
   function cancelReplace() {
     replacing = null;
@@ -43,6 +48,7 @@
         groq: pasted('groq'),
         deepgram: pasted('deepgram'),
         narilabs: pasted('narilabs'),
+        setup: false,
       });
       result = { ...EMPTY, [provider]: res[provider] };
       if (res.saved) {
@@ -59,14 +65,26 @@
 
 <header class="page-head">
   <h1>API keys</h1>
-  <p>Accurate turns your speech into text with Groq and Deepgram; Instant with Nari Labs.</p>
+  <p>Cloud turns your speech into text with these services.</p>
 </header>
 
 <div class="group">
-  {#each CARDS as p (p.id)}
+  {#each PROVIDERS as p (p.id)}
     <div class="block">
       <div class="row">
-        <span>{p.title ?? p.name}</span>
+        <span class="row-text">
+          <span>{p.name}</span>
+          {#if p.optional && !ui.app.narilabsSaved}
+            <span class="hint">
+              {ui.app.nariBenefit}
+              <button
+                type="button"
+                class="link inline"
+                onclick={() => openKeyPage(p.id).catch((e) => (error = typeof e === 'string' ? e : 'Could not open the browser.'))}
+              >Get a key</button>
+            </span>
+          {/if}
+        </span>
         <span class="key-state">
           {#if ui.app[`${p.id}Saved`]}
             <span class="ok"><span aria-hidden="true">✓</span> Saved</span>
@@ -91,7 +109,7 @@
               autocapitalize="off"
               spellcheck="false"
               aria-label="New {p.name} key"
-              placeholder="Paste your new {p.name} key"
+              placeholder="Paste your {p.name} key"
               bind:value={newKey}
               oninput={() => (result[p.id] = null)}
               disabled={busy}
@@ -129,7 +147,12 @@
 <p class="hint store">{keyStoreHint()}</p>
 
 <style>
+  .link.inline {
+    display: inline;
+    font-size: inherit;
+  }
   .key-state {
+    flex: none;
     display: flex;
     align-items: center;
     gap: 12px;

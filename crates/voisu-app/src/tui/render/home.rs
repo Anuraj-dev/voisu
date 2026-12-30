@@ -45,25 +45,24 @@ fn notice_text(app: &App, notice: HomeNotice, width: usize) -> (Vec<String>, Ton
         (lines.map(|line| format!("{INDENT}{line}")).collect(), tone)
     };
     match notice {
-        HomeNotice::Failure {
-            failure,
-            can_switch,
-        } => {
-            let hint = if can_switch {
-                "  ↵ switch to Accurate"
+        HomeNotice::Failure { failure, delivered } => {
+            let message = if delivered {
+                failure.fallback_message()
+            } else {
+                failure.runtime_message()
+            };
+            let hint = if failure == voisu_core::NarilabsFailure::Rejected {
+                "  ↵ replace key"
             } else {
                 ""
             };
-            wrapped(
-                format!("{}{hint}", failure.runtime_message()),
-                Tone::Failure,
-            )
+            wrapped(format!("{message}{hint}"), Tone::Failure)
         }
-        HomeNotice::InstantIntro => wrapped(
+        HomeNotice::NariOffer => wrapped(
             format!(
                 "{}  {}",
-                crate::instant_notice::HOME_LINE,
-                crate::instant_notice::HOME_KEYS
+                voisu_core::NARILABS_OFFER,
+                crate::nari_notice::HOME_KEYS
             ),
             Tone::Accent,
         ),

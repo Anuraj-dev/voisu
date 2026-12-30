@@ -1,6 +1,6 @@
 # Voisu on Windows
 
-Windows 10 and 11, x64. A tray app with a settings window. Cloud transcription (Deepgram and Groq) by default, or opt-in Local transcription on your own PC.
+Windows 10 and 11, x64. A tray app with a settings window. Cloud transcription (Groq and Deepgram, or Nari Labs and Deepgram with a Nari Labs key) by default, or opt-in Local transcription on your own PC.
 
 1. Download **[Voisu-Setup-x64.exe](https://github.com/Anuraj-dev/voisu/releases/latest/download/Voisu-Setup-x64.exe)** and run it. It installs for your user account, with no admin rights needed.
 2. On first launch, paste your Groq and Deepgram keys and choose *Save and start*. To skip the keys and transcribe on this PC instead, choose *No keys? Transcribe on this PC instead* and follow [Local mode](#local-mode-opt-in).
@@ -9,6 +9,7 @@ Windows 10 and 11, x64. A tray app with a settings window. Cloud transcription (
 The installer isn't code-signed yet, so SmartScreen may warn on first run. Choose *More info*, then *Run anyway*.
 
 - **Settings** (tray, then *Settings…*): provider keys, Trigger Key, *Paste automatically* (off means clipboard only), overlay position (Move or Reset), boost words, start at login, and the last Transcript with a Copy button.
+- **Nari Labs key** (API keys, optional): with it, Cloud runs on Nari Labs and Deepgram and makes fewer mistakes; Groq only settles their disagreements. It costs $0.06 per audio hour. [Get one](https://app.narilabs.com/keys).
 - **Trigger Key** defaults to `Ctrl`+`Win`. Presets: `Ctrl`+`` ` ``, Right `Ctrl`, Caps Lock, or `Ctrl`+`Shift`+`Space`.
 - **Tray menu**: *Preview overlay*, *Test paste (in 3 s)*, *Start at login*, *Update to v…*, *Quit Voisu*. Voisu updates itself from GitHub Releases.
 - **Delivery**: text is pasted into the window that had focus when you started, even if you clicked away. The Transcript stays on the clipboard so you can paste it again, as on Linux. Terminals get their own paste chord.

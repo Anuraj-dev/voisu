@@ -1,11 +1,8 @@
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
-use voisu_app::config::{
-    CloudModel, DeliveryMode, RenderingPolicy, StoredDelivery, Switch, Tone, WritingMode,
-};
+use voisu_app::config::{DeliveryMode, RenderingPolicy, StoredDelivery, Switch, Tone, WritingMode};
 use voisu_app::doctor::DoctorRow;
-use voisu_app::instant_gate::StoredKey;
 use voisu_app::service::{UserServiceAction, manage_user_service};
 use voisu_app::setup::KeyValidator;
 use voisu_app::system::{ProviderHttpClient, SecretToolStore};
@@ -25,7 +22,6 @@ enum CliAction {
     KeyCheck(Provider),
     SetDeepgram(bool),
     Switch(Switch, Option<bool>),
-    CloudModel(Option<CloudModel>),
     LocalUnload(Option<Option<std::time::Duration>>),
     LocalDevice(Option<voisu_app::config::LocalDevice>),
     LocalModel(Option<voisu_app::config::LocalModel>),
@@ -72,7 +68,6 @@ fn main() -> ExitCode {
         Ok(CliAction::KeyCheck(provider)) => key_check(provider),
         Ok(CliAction::SetDeepgram(enabled)) => set_deepgram(enabled),
         Ok(CliAction::Switch(switch, state)) => switch_command(switch, state),
-        Ok(CliAction::CloudModel(model)) => cloud_model_command(model),
         Ok(CliAction::LocalUnload(after)) => local_unload(after),
         Ok(CliAction::LocalDevice(device)) => local_device(device),
         Ok(CliAction::LocalModel(setting)) => local_tier(setting),
@@ -421,46 +416,6 @@ fn switch_command(switch: Switch, state: Option<bool>) -> ExitCode {
                 switch_label(switch),
                 word(on),
                 switch_meaning(switch, on)
-            );
-            ExitCode::SUCCESS
-        }
-        Err(message) => fail(4, &message),
-    }
-}
-
-/// Shows or sets the Cloud model. The daemon reads it when each Recording
-/// starts, so a change applies to the next Recording without a restart.
-/// Instant commits only once a saved Nari Labs key passes a live check.
-fn cloud_model_command(model: Option<CloudModel>) -> ExitCode {
-    let Some(model) = model else {
-        let model = voisu_app::config::cloud_model();
-        println!("Cloud model: {}", model.label());
-        println!("{}", model.subtitle());
-        return ExitCode::SUCCESS;
-    };
-    if model == CloudModel::Instant {
-        let checked = voisu_app::instant_gate::check_stored(
-            &mut SecretToolStore,
-            &mut voisu_app::setup::LiveKeyValidator,
-        );
-        match checked {
-            StoredKey::Passes => {}
-            StoredKey::Missing => {
-                return fail(
-                    1,
-                    "Instant needs a Nari Labs key. Add one: voisu key set narilabs \
-                     (get it at app.narilabs.com/keys)",
-                );
-            }
-            StoredKey::Unreadable(message) => return fail(1, message),
-            StoredKey::Fails(failure) => return fail(1, failure.key_check_message()),
-        }
-    }
-    match voisu_app::config::set_cloud_model(model) {
-        Ok(_) => {
-            println!(
-                "Cloud model set to {}. Your next Recording uses it.",
-                model.label()
             );
             ExitCode::SUCCESS
         }
@@ -932,10 +887,11 @@ fn parse_command() -> Result<CliAction, String> {
             Switch::UpdateCheck,
             Some(parse_on_off(state, "update-check")?),
         )),
-        [command] if command == "cloud-model" => Ok(CliAction::CloudModel(None)),
-        [command, value] if command == "cloud-model" => Ok(CliAction::CloudModel(Some(
-            CloudModel::parse(value).ok_or("cloud-model must be accurate or instant")?,
-        ))),
+        [command, ..] if command == "cloud-model" => Err(
+            "Cloud has one model now, so there is nothing to choose; for fewer mistakes, \
+             add a Nari Labs key: voisu key set narilabs"
+                .to_owned(),
+        ),
         [command] if command == "star" => Ok(CliAction::Star),
         [command] if command == "local-unload" => Ok(CliAction::LocalUnload(None)),
         [command, after] if command == "local-unload" => Ok(CliAction::LocalUnload(Some(
@@ -1113,9 +1069,7 @@ commands:
                                 save a key (reads it from standard input)
   key check <groq|deepgram|narilabs>
                                 check that a saved key works
-  deepgram <on|off>             use Deepgram alongside Groq
-  cloud-model [accurate|instant]
-                                Groq and Deepgram, or Nari Labs alone (faster)
+  deepgram <on|off>             use Deepgram alongside Nari Labs or Groq
   engine <local|cloud>          transcribe on this computer or online
   delivery [paste|copy]         paste the text for you, or only copy it
   writing [clean|exact]         fix grammar and misheard words, or keep your words as spoken

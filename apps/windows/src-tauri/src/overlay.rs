@@ -530,7 +530,7 @@ impl Grab {
     /// A press at `cursor` on a window at `origin` of `size`; `None` for an
     /// empty window.
     fn at(cursor: (f64, f64), origin: (f64, f64), size: (f64, f64)) -> Option<Self> {
-        (size.0 > 0.0 && size.1 > 0.0).then(|| Self {
+        (size.0 > 0.0 && size.1 > 0.0).then_some(Self {
             x: (cursor.0 - origin.0) / size.0,
             y: (cursor.1 - origin.1) / size.1,
         })

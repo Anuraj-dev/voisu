@@ -153,6 +153,62 @@ pub const fn after_surface_creation(
     }
 }
 
+/// Screen-reader / notification copy for Overlay state, including Local mode.
+#[must_use]
+pub fn announcement_for_overlay(view: OverlayView) -> &'static str {
+    local_overlay::screen_reader_announcement(view)
+}
+
+/// True when a Trigger Key repeat names the same live Recording.
+#[must_use]
+pub fn duplicate_trigger(latch: &mut TriggerRepeatLatch, identity: Option<&str>) -> bool {
+    !latch.observe(identity)
+}
+
+pub const OVERLAY_RESTART_LIMIT: usize = 3;
+pub const OVERLAY_RESTART_WINDOW: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OverlayRestartDecision {
+    Restart,
+    Stop,
+}
+
+impl OverlayRestartDecision {
+    pub const fn should_restart(self) -> bool {
+        matches!(self, Self::Restart)
+    }
+}
+
+/// Bounded supervision state for the separate Overlay process. It has no
+/// daemon dependency, so an Overlay crash cannot restart or terminate the
+/// daemon that owns Recording and Delivery.
+#[derive(Debug, Default)]
+pub struct OverlayRestartPolicy {
+    failures: VecDeque<Duration>,
+}
+
+impl OverlayRestartPolicy {
+    pub fn record_failure(&mut self, now: Duration) -> OverlayRestartDecision {
+        let earliest = now
+            .checked_sub(OVERLAY_RESTART_WINDOW)
+            .unwrap_or(Duration::ZERO);
+        while self
+            .failures
+            .front()
+            .is_some_and(|failure| *failure < earliest)
+        {
+            self.failures.pop_front();
+        }
+        self.failures.push_back(now);
+        if self.failures.len() < OVERLAY_RESTART_LIMIT {
+            OverlayRestartDecision::Restart
+        } else {
+            OverlayRestartDecision::Stop
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,61 +297,5 @@ mod tests {
         let mut latch = crate::local_overlay::TriggerRepeatLatch::default();
         assert!(!duplicate_trigger(&mut latch, Some("rec-1")));
         assert!(duplicate_trigger(&mut latch, Some("rec-1")));
-    }
-}
-
-/// Screen-reader / notification copy for Overlay state, including Local mode.
-#[must_use]
-pub fn announcement_for_overlay(view: OverlayView) -> &'static str {
-    local_overlay::screen_reader_announcement(view)
-}
-
-/// True when a Trigger Key repeat names the same live Recording.
-#[must_use]
-pub fn duplicate_trigger(latch: &mut TriggerRepeatLatch, identity: Option<&str>) -> bool {
-    !latch.observe(identity)
-}
-
-pub const OVERLAY_RESTART_LIMIT: usize = 3;
-pub const OVERLAY_RESTART_WINDOW: Duration = Duration::from_secs(30);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OverlayRestartDecision {
-    Restart,
-    Stop,
-}
-
-impl OverlayRestartDecision {
-    pub const fn should_restart(self) -> bool {
-        matches!(self, Self::Restart)
-    }
-}
-
-/// Bounded supervision state for the separate Overlay process. It has no
-/// daemon dependency, so an Overlay crash cannot restart or terminate the
-/// daemon that owns Recording and Delivery.
-#[derive(Debug, Default)]
-pub struct OverlayRestartPolicy {
-    failures: VecDeque<Duration>,
-}
-
-impl OverlayRestartPolicy {
-    pub fn record_failure(&mut self, now: Duration) -> OverlayRestartDecision {
-        let earliest = now
-            .checked_sub(OVERLAY_RESTART_WINDOW)
-            .unwrap_or(Duration::ZERO);
-        while self
-            .failures
-            .front()
-            .is_some_and(|failure| *failure < earliest)
-        {
-            self.failures.pop_front();
-        }
-        self.failures.push_back(now);
-        if self.failures.len() < OVERLAY_RESTART_LIMIT {
-            OverlayRestartDecision::Restart
-        } else {
-            OverlayRestartDecision::Stop
-        }
     }
 }

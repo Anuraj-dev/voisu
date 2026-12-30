@@ -217,7 +217,7 @@ fn free_key_hint(provider: Provider) -> &'static str {
     match provider {
         Provider::Groq => "Free key: console.groq.com/keys",
         Provider::Deepgram => "Free key: console.deepgram.com",
-        Provider::Narilabs => "Key: app.narilabs.com/keys",
+        Provider::Narilabs => "Optional, for fewer mistakes: app.narilabs.com/keys",
     }
 }
 
@@ -626,30 +626,25 @@ mod tests {
     }
 
     #[test]
-    fn the_cloud_model_step_and_the_instant_keys_screen_render_in_every_size() {
-        let model = SetupEvent::Ask(super::super::super::setup_bridge::cloud_model_question(
-            crate::config::CloudModel::Accurate,
-        ));
-        let instant_keys = SetupEvent::Keys {
+    fn the_keys_screen_shows_every_key_in_every_size() {
+        let keys = SetupEvent::Keys {
             step: 3,
-            fields: vec![KeyStart {
-                provider: Provider::Narilabs,
-                state: KeyState::Blank,
-                note: None,
-            }],
+            fields: super::super::super::setup_bridge::KEYS_ASKED
+                .map(|provider| KeyStart {
+                    provider,
+                    state: KeyState::Blank,
+                    note: None,
+                })
+                .to_vec(),
             required: true,
         };
         for look in [UNICODE, NO_COLOR, ASCII] {
             for size in SIZES {
-                let all = screen(vec![model.clone()], &look, size).join("\n");
-                assert!(all.contains("Accurate (recommended)"), "{size:?}\n{all}");
-                assert!(all.contains("Instant"), "{size:?}\n{all}");
-                let lines = screen(vec![instant_keys.clone()], &look, size);
+                let lines = screen(vec![keys.clone()], &look, size);
                 let all = lines.join("\n");
-                assert!(
-                    all.contains("Nari Labs") && !all.contains("Groq"),
-                    "{size:?}\n{all}"
-                );
+                for provider in ["Groq", "Deepgram", "Nari Labs"] {
+                    assert!(all.contains(provider), "{provider} {size:?}\n{all}");
+                }
                 assert!(
                     lines
                         .iter()

@@ -1,14 +1,13 @@
 // Pieces the setup screen and Settings → API keys share.
 import { invoke } from '@tauri-apps/api/core';
 
-// Accurate's two keys, in the order Setup asks for them.
+// In the order Setup asks for them. The Nari Labs key is optional: with it,
+// Cloud runs on Nari Labs + Deepgram, and Groq only settles disagreements.
 export const PROVIDERS = [
   { id: 'groq', name: 'Groq' },
   { id: 'deepgram', name: 'Deepgram' },
+  { id: 'narilabs', name: 'Nari Labs', optional: true },
 ];
-
-// Instant's one key.
-export const NARILABS = { id: 'narilabs', name: 'Nari Labs' };
 
 export const GLYPH = { valid: '✓', invalid: '✕', missing: '✕', kept: '•' };
 

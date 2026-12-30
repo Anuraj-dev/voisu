@@ -330,7 +330,7 @@ pub fn production_restart_daemon() -> Result<(), String> {
 /// an ETA beyond 99 hours reads `>99h`. Never panics on any input.
 #[must_use]
 pub fn format_download_progress(done: u64, total: Option<u64>, elapsed: Duration) -> String {
-    let speed = (done > 0 && !elapsed.is_zero()).then(|| done as f64 / elapsed.as_secs_f64());
+    let speed = (done > 0 && !elapsed.is_zero()).then_some(done as f64 / elapsed.as_secs_f64());
     let rate = speed.map_or_else(
         || "-- /s".to_owned(),
         // `as u64` saturates, so an absurd rate still formats.

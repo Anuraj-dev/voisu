@@ -14,8 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use voisu_core::{
-    AsrMode, CloudModel, Credential, KeyDiagnosis, KeyLocation, NarilabsFailure, Provider,
-    ProviderKeyStatus,
+    AsrMode, Credential, KeyDiagnosis, KeyLocation, NarilabsFailure, Provider, ProviderKeyStatus,
 };
 use voisu_core::{KeyDiagnosis as Diagnosis, SecretStore};
 
@@ -39,8 +38,7 @@ use crate::setup_consented::{
     production_restart_daemon, production_setup_device, setup_entry,
 };
 use crate::setup_engine::{
-    CLOUD_MODEL_RECOMMENDED, ConsentedStatus, EngineChoice, consent_confirms_local_switch,
-    suggested_consented_entry,
+    ConsentedStatus, EngineChoice, consent_confirms_local_switch, suggested_consented_entry,
 };
 use crate::setup_flow::{self, EngineFacts, SETUP_INCOMPLETE, SetupQuestions};
 use crate::system::SecretToolStore;
@@ -170,7 +168,7 @@ struct TuiQuestions {
     consent_confirms_switch: bool,
     /// Keys were asked for after Local, so none is fine.
     keys_optional: bool,
-    keys: Option<CloudEnd>,
+    keys: KeyEnds,
     trigger: Option<TriggerKey>,
     deepgram_changed: bool,
 }
@@ -183,7 +181,7 @@ impl TuiQuestions {
             failure: None,
             consent_confirms_switch: false,
             keys_optional: false,
-            keys: None,
+            keys: KeyEnds::default(),
             trigger: None,
             deepgram_changed: false,
         }
@@ -214,16 +212,7 @@ impl TuiQuestions {
                     ready: production_local_complete_message() == SETUP_COMPLETE_MESSAGE,
                 }
             } else {
-                match self.keys {
-                    Some(CloudEnd::Instant(narilabs)) => EngineEnd::Instant { narilabs },
-                    Some(CloudEnd::Accurate { groq, deepgram }) => {
-                        EngineEnd::Cloud { groq, deepgram }
-                    }
-                    None => EngineEnd::Cloud {
-                        groq: KeyEnd::Missing,
-                        deepgram: KeyEnd::Missing,
-                    },
-                }
+                EngineEnd::Cloud(self.keys)
             },
             trigger: self.trigger,
             shortcut: desktop_shortcut(),
@@ -349,35 +338,17 @@ impl SetupQuestions for TuiQuestions {
         wanted
     }
 
-    fn choose_cloud_model(&mut self, current: CloudModel, interactive: bool) -> CloudModel {
-        if !interactive {
-            return current;
-        }
-        self.link
-            .ask(&mut self.left, cloud_model_question(current))
-            .and_then(|row| CloudModel::ALL.get(row).copied())
-            .unwrap_or(current)
-    }
-
-    fn cloud_keys(&mut self, model: CloudModel) -> SetupOutcome {
+    fn cloud_keys(&mut self) -> SetupOutcome {
         let result = run_keys(
             &self.link,
             &mut SecretToolStore,
             &mut LiveKeyValidator,
             &mut read_clipboard,
             !self.keys_optional,
-            model,
         );
         self.left |= result.left;
-        self.keys = Some(match model {
-            CloudModel::Accurate => CloudEnd::Accurate {
-                groq: result.groq,
-                deepgram: result.deepgram,
-            },
-            CloudModel::Instant => CloudEnd::Instant(result.narilabs),
-        });
-        // Skipping Deepgram turns it off, but only where it was asked about.
-        if !result.left && model == CloudModel::Accurate {
+        self.keys = result.ends;
+        if !result.left {
             self.deepgram_changed |= apply_deepgram_choice(result.outcome.deepgram);
         }
         result.outcome
@@ -437,43 +408,11 @@ impl TuiQuestions {
     }
 }
 
-/// How the keys ended, per Cloud model.
-#[derive(Clone, Copy, Debug)]
-enum CloudEnd {
-    Accurate { groq: KeyEnd, deepgram: KeyEnd },
-    Instant(KeyEnd),
-}
-
 const ROW_LOCAL: usize = 1;
 const ROW_USE_LOCAL_ANYWAY: usize = 1;
 const ROW_INSTALL: usize = 1;
 const ROW_OPEN_IT: usize = 0;
 const DESKTOP_TITLE: &str = "Choose a key that starts talking";
-
-/// The same choice as the text wizard's, in the same words.
-pub(super) fn cloud_model_question(current: CloudModel) -> Choose {
-    Choose {
-        step: STEP_CLOUD_OR_LOCAL,
-        title: "Which Cloud model?".to_owned(),
-        body: Vec::new(),
-        rows: CloudModel::ALL
-            .into_iter()
-            .map(|model| {
-                let label = if model == CloudModel::Accurate {
-                    format!("{} {CLOUD_MODEL_RECOMMENDED}", model.label())
-                } else {
-                    model.label().to_owned()
-                };
-                ChoiceRow::new(&label, model.subtitle())
-            })
-            .collect(),
-        picked: CloudModel::ALL
-            .iter()
-            .position(|model| *model == current)
-            .unwrap_or(0),
-        note: Some("You can change this later in Settings.".to_owned()),
-    }
-}
 
 fn engine_question(current: AsrMode) -> Choose {
     Choose {
@@ -757,8 +696,9 @@ impl InstallProgress for ProgressToScreen {
 }
 
 /// How one key ended up, for the closing summary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum KeyEnd {
+    #[default]
     Missing,
     Works,
     NotChecked,
@@ -767,11 +707,17 @@ enum KeyEnd {
     NoCredits,
 }
 
-struct KeysResult {
-    outcome: SetupOutcome,
+/// How every Cloud key ended.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct KeyEnds {
     groq: KeyEnd,
     deepgram: KeyEnd,
     narilabs: KeyEnd,
+}
+
+struct KeysResult {
+    outcome: SetupOutcome,
+    ends: KeyEnds,
     left: bool,
 }
 
@@ -864,7 +810,7 @@ impl KeySlot {
                 Some(REJECTED_NOTE.to_owned()),
             ),
             // Spent credits are definitive for Nari Labs: another try or a
-            // save would not make Instant work.
+            // save would not make the key work.
             ProviderKeyStatus::QuotaExhausted if self.provider == Provider::Narilabs => self
                 .update(
                     link,
@@ -966,6 +912,10 @@ fn read_clipboard() -> ClipboardRead {
     }
 }
 
+/// Nari Labs comes last because it is the one people may skip.
+pub(super) const KEYS_ASKED: [Provider; 3] =
+    [Provider::Groq, Provider::Deepgram, Provider::Narilabs];
+
 /// The keys screen, start to finish. Answers queue while a check runs, so nothing
 /// the person does is lost; the screen itself shows that a check is running.
 fn run_keys(
@@ -974,15 +924,10 @@ fn run_keys(
     validator: &mut dyn KeyValidator,
     clipboard: &mut dyn FnMut() -> ClipboardRead,
     required: bool,
-    model: CloudModel,
 ) -> KeysResult {
-    let providers: &[Provider] = match model {
-        CloudModel::Accurate => &[Provider::Groq, Provider::Deepgram],
-        CloudModel::Instant => &[Provider::Narilabs],
-    };
-    let (mut slots, fields): (Vec<KeySlot>, Vec<KeyStart>) = providers
-        .iter()
-        .map(|provider| KeySlot::read(*provider, store))
+    let (mut slots, fields): (Vec<KeySlot>, Vec<KeyStart>) = KEYS_ASKED
+        .into_iter()
+        .map(|provider| KeySlot::read(provider, store))
         .unzip();
     link.send(SetupEvent::Keys {
         step: STEP_CLOUD_OR_LOCAL,
@@ -1073,14 +1018,16 @@ fn run_keys(
             groq: outcome_of(Provider::Groq),
             narilabs: outcome_of(Provider::Narilabs),
         },
-        groq: end_of(Provider::Groq),
-        deepgram: end_of(Provider::Deepgram),
-        narilabs: end_of(Provider::Narilabs),
+        ends: KeyEnds {
+            groq: end_of(Provider::Groq),
+            deepgram: end_of(Provider::Deepgram),
+            narilabs: end_of(Provider::Narilabs),
+        },
         left,
     }
 }
 
-/// The slot for `provider`, if the chosen Cloud model asks for that key.
+/// The slot for `provider`.
 fn slot_for(provider: Provider, slots: &mut [KeySlot]) -> Option<&mut KeySlot> {
     slots.iter_mut().find(|slot| slot.provider == provider)
 }
@@ -1145,8 +1092,7 @@ fn voisu_is_running() -> bool {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum EngineEnd {
     Local { ready: bool },
-    Cloud { groq: KeyEnd, deepgram: KeyEnd },
-    Instant { narilabs: KeyEnd },
+    Cloud(KeyEnds),
 }
 
 struct SummaryFacts {
@@ -1174,49 +1120,35 @@ fn engine_row(engine: EngineEnd) -> SummaryRow {
             "Local",
             "Not installed yet. Voisu can't dictate until it is.",
         ),
-        EngineEnd::Cloud { groq, deepgram } => cloud_row(groq, deepgram),
-        EngineEnd::Instant { narilabs } => instant_row(narilabs),
+        EngineEnd::Cloud(ends) => cloud_row(ends),
     }
 }
 
-fn instant_row(narilabs: KeyEnd) -> SummaryRow {
-    match narilabs {
-        KeyEnd::Rejected => row(
-            false,
-            "Cloud",
-            "Nari Labs key was rejected. Replace it in Settings.",
-        ),
-        KeyEnd::NoCredits => row(
-            false,
-            "Cloud",
-            &format!(
-                "{} Top up, or switch to Accurate in Settings.",
-                NarilabsFailure::NoCredits.key_check_message()
-            ),
-        ),
-        KeyEnd::Works => row(true, "Cloud", "Instant: Nari Labs key works"),
-        _ => row(true, "Cloud", "Instant: key saved, not checked yet"),
+fn cloud_row(ends: KeyEnds) -> SummaryRow {
+    let keys = [
+        ("Nari Labs", ends.narilabs),
+        ("Groq", ends.groq),
+        ("Deepgram", ends.deepgram),
+    ];
+    if let Some((name, _)) = keys.iter().find(|(_, end)| *end == KeyEnd::Rejected) {
+        let value = format!("{name} key was rejected. Replace it in Settings.");
+        return row(false, "Cloud", &value);
     }
-}
-
-fn cloud_row(groq: KeyEnd, deepgram: KeyEnd) -> SummaryRow {
-    use KeyEnd::{Rejected, Works};
-    match (groq, deepgram) {
-        (Rejected, _) => row(
-            false,
-            "Cloud",
-            "Groq key was rejected. Replace it in Settings.",
-        ),
-        (_, Rejected) => row(
-            false,
-            "Cloud",
-            "Deepgram key was rejected. Replace it in Settings.",
-        ),
-        (Works, Works) => row(true, "Cloud", "Groq and Deepgram keys work"),
-        (Works, _) => row(true, "Cloud", "Groq key works"),
-        (_, Works) => row(true, "Cloud", "Deepgram key works"),
-        _ => row(true, "Cloud", "Keys saved, not checked yet"),
+    if ends.narilabs == KeyEnd::NoCredits {
+        let value = NarilabsFailure::NoCredits.runtime_message();
+        return row(false, "Cloud", value);
     }
+    let working: Vec<&str> = keys
+        .iter()
+        .filter(|(_, end)| *end == KeyEnd::Works)
+        .map(|(name, _)| *name)
+        .collect();
+    let value = match working.as_slice() {
+        [] => "Keys saved, not checked yet".to_owned(),
+        [only] => format!("{only} key works"),
+        [first @ .., last] => format!("{} and {last} keys work", first.join(", ")),
+    };
+    row(true, "Cloud", &value)
 }
 
 fn build_summary(facts: &SummaryFacts) -> Summary {
@@ -1352,16 +1284,6 @@ mod tests {
         clipboard: fn() -> ClipboardRead,
         answers: Vec<SetupAnswer>,
     ) -> Run {
-        run_with_model(store, status, clipboard, answers, CloudModel::Accurate)
-    }
-
-    fn run_with_model(
-        store: &mut FakeStore,
-        status: ProviderKeyStatus,
-        clipboard: fn() -> ClipboardRead,
-        answers: Vec<SetupAnswer>,
-        model: CloudModel,
-    ) -> Run {
         let (reply_tx, reply_rx) = channel();
         let (answer_tx, answer_rx) = channel();
         for answer in answers {
@@ -1378,7 +1300,6 @@ mod tests {
             &mut FakeValidator(status),
             &mut clipboard,
             true,
-            model,
         );
         drop(link);
         let events = reply_rx
@@ -1406,41 +1327,31 @@ mod tests {
         run.events.iter().filter_map(state_of).collect()
     }
 
-    /// Instant asks for the Nari Labs key alone: one field on the screen, and
-    /// a Groq answer that somehow arrives is ignored.
+    /// Nari Labs is asked for last, and its key alone is enough for Cloud.
     #[test]
-    fn instant_keys_screen_has_only_the_nari_labs_key() {
+    fn the_keys_screen_ends_with_nari_labs_and_that_key_alone_is_enough() {
         let mut store = FakeStore::default();
-        let run = run_with_model(
+        let run = run_with(
             &mut store,
             ProviderKeyStatus::Valid,
             no_clipboard,
             vec![
-                check(KEY),
                 SetupAnswer::CheckKey {
                     provider: Provider::Narilabs,
                     text: typed("nari-secret"),
                 },
                 SetupAnswer::KeysDone,
             ],
-            CloudModel::Instant,
         );
         let SetupEvent::Keys { fields, .. } = &run.events[0] else {
             panic!("{:?}", run.events[0]);
         };
-        assert_eq!(
-            fields
-                .iter()
-                .map(|field| field.provider)
-                .collect::<Vec<_>>(),
-            [Provider::Narilabs]
-        );
-        assert_eq!(store.keys.len(), 1, "{:?}", store.keys.keys());
+        let asked: Vec<_> = fields.iter().map(|field| field.provider).collect();
+        assert_eq!(asked, KEYS_ASKED);
+        assert_eq!(asked.last(), Some(&Provider::Narilabs));
         assert_eq!(store.keys["narilabs"], "nari-secret");
-        assert_eq!(run.result.outcome.narilabs, ProviderOutcome::Stored);
-        assert_eq!(run.result.outcome.groq, ProviderOutcome::Skipped);
-        assert_eq!(run.result.outcome.deepgram, ProviderOutcome::Skipped);
-        assert_eq!(run.result.narilabs, KeyEnd::Works);
+        assert!(run.result.outcome.has_cloud_keys(true));
+        assert_eq!(cloud_row(run.result.ends).value, "Nari Labs key works");
     }
 
     /// Spent Nari Labs credits are definitive, as a refused key is: no
@@ -1448,7 +1359,7 @@ mod tests {
     #[test]
     fn spent_nari_labs_credits_reject_the_key_without_a_save_anyway() {
         let mut store = FakeStore::default();
-        let run = run_with_model(
+        let run = run_with(
             &mut store,
             ProviderKeyStatus::QuotaExhausted,
             no_clipboard,
@@ -1459,7 +1370,6 @@ mod tests {
                 },
                 SetupAnswer::KeysDone,
             ],
-            CloudModel::Instant,
         );
         assert!(run.events.iter().any(|event| matches!(
             event,
@@ -1467,7 +1377,7 @@ mod tests {
                 if note == NarilabsFailure::NoCredits.key_check_message()
         )));
         assert!(store.keys.is_empty());
-        assert!(!run.result.outcome.has_keys_for(CloudModel::Instant, true));
+        assert!(!run.result.outcome.has_cloud_keys(true));
     }
 
     /// A stored Nari Labs key that is out of credits ends the keys screen
@@ -1476,26 +1386,15 @@ mod tests {
     fn a_stored_nari_labs_key_out_of_credits_is_reported_as_such() {
         let mut store = FakeStore::default();
         store.keys.insert("narilabs", "old".to_owned());
-        let run = run_with_model(
+        let run = run_with(
             &mut store,
             ProviderKeyStatus::QuotaExhausted,
             no_clipboard,
             vec![SetupAnswer::KeysDone],
-            CloudModel::Instant,
         );
-        assert_eq!(run.result.narilabs, KeyEnd::NoCredits);
-        let row = instant_row(KeyEnd::NoCredits);
-        assert!(!row.ok && row.value.contains("no credits"), "{row:?}");
-    }
-
-    /// The Cloud model question mirrors the text wizard: Accurate first and
-    /// recommended, the current model preselected.
-    #[test]
-    fn the_cloud_model_question_preselects_the_current_model() {
-        let question = cloud_model_question(CloudModel::Accurate);
-        assert_eq!(question.picked, 0);
-        assert_eq!(question.rows[0].label, "Accurate (recommended)");
-        assert_eq!(cloud_model_question(CloudModel::Instant).picked, 1);
+        assert_eq!(run.result.ends.narilabs, KeyEnd::NoCredits);
+        let row = cloud_row(run.result.ends);
+        assert!(!row.ok && row.value.contains("credits ran out"), "{row:?}");
     }
 
     #[test]
@@ -1510,7 +1409,7 @@ mod tests {
         assert_eq!(store.keys["groq"], KEY);
         assert_eq!(run.result.outcome.groq, ProviderOutcome::Stored);
         assert_eq!(run.result.outcome.deepgram, ProviderOutcome::Skipped);
-        assert_eq!(run.result.groq, KeyEnd::Works);
+        assert_eq!(run.result.ends.groq, KeyEnd::Works);
         assert!(!run.result.left);
         assert_eq!(states(&run), [&KeyState::Checking, &KeyState::Works]);
 
@@ -1567,7 +1466,7 @@ mod tests {
         );
         assert_eq!(store.keys["groq"], KEY);
         assert_eq!(run.result.outcome.groq, ProviderOutcome::StoredUnverified);
-        assert_eq!(run.result.groq, KeyEnd::NotChecked);
+        assert_eq!(run.result.ends.groq, KeyEnd::NotChecked);
     }
 
     #[test]
@@ -1582,7 +1481,7 @@ mod tests {
         );
         assert_eq!(store.keys["groq"], "old");
         assert_eq!(run.result.outcome.groq, ProviderOutcome::Kept);
-        assert_eq!(run.result.groq, KeyEnd::Rejected);
+        assert_eq!(run.result.ends.groq, KeyEnd::Rejected);
         assert!(run.events.contains(&SetupEvent::SavedWord {
             provider: Provider::Groq,
             word: "Rejected".to_owned(),
@@ -1933,10 +1832,10 @@ mod tests {
     #[test]
     fn the_summary_says_what_works_and_how_to_try_it() {
         let summary = build_summary(&SummaryFacts {
-            engine: EngineEnd::Cloud {
+            engine: EngineEnd::Cloud(KeyEnds {
                 groq: KeyEnd::Works,
-                deepgram: KeyEnd::Missing,
-            },
+                ..KeyEnds::default()
+            }),
             trigger: Some(CAPS_LOCK),
             shortcut: None,
             running: true,
@@ -1983,17 +1882,29 @@ mod tests {
         assert!(summary.rows.iter().all(|row| !row.ok), "{summary:?}");
         assert_eq!(summary.try_it, None);
 
-        let rejected = cloud_row(KeyEnd::Rejected, KeyEnd::Works);
+        let cloud = |groq, deepgram, narilabs| {
+            cloud_row(KeyEnds {
+                groq,
+                deepgram,
+                narilabs,
+            })
+        };
+        let (works, missing) = (KeyEnd::Works, KeyEnd::Missing);
+        let rejected = cloud(KeyEnd::Rejected, works, missing);
         assert!(!rejected.ok);
         assert!(rejected.value.starts_with("Groq key was rejected"));
         assert!(
-            cloud_row(KeyEnd::NotChecked, KeyEnd::Missing)
+            cloud(KeyEnd::NotChecked, missing, missing)
                 .value
                 .contains("not checked")
         );
         assert_eq!(
-            cloud_row(KeyEnd::Works, KeyEnd::Works).value,
+            cloud(works, works, missing).value,
             "Groq and Deepgram keys work"
+        );
+        assert_eq!(
+            cloud(works, works, works).value,
+            "Nari Labs, Groq and Deepgram keys work"
         );
     }
 
