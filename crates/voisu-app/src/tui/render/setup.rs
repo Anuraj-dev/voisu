@@ -209,7 +209,6 @@ fn key_label(provider: Provider) -> &'static str {
     match provider {
         Provider::Groq => SettingsRow::GroqKey.label(),
         Provider::Deepgram => SettingsRow::DeepgramKey.label(),
-        Provider::Narilabs => SettingsRow::NarilabsKey.label(),
     }
 }
 
@@ -217,7 +216,6 @@ fn free_key_hint(provider: Provider) -> &'static str {
     match provider {
         Provider::Groq => "Free key: console.groq.com/keys",
         Provider::Deepgram => "Free key: console.deepgram.com",
-        Provider::Narilabs => "Optional, for fewer mistakes: app.narilabs.com/keys",
     }
 }
 
@@ -226,22 +224,10 @@ fn key_lines(
     look: &Look,
     width: usize,
 ) -> (Vec<Line<'static>>, Option<(u16, u16)>) {
-    let one = keys.fields.len() == 1;
-    let mut lines = title_lines(
-        look,
-        if one {
-            "Paste your key"
-        } else {
-            "Paste your keys"
-        },
-    );
+    let mut lines = title_lines(look, "Paste your keys");
     lines.extend(wrapped(
         look,
-        if one {
-            "Voisu sends your voice to this service to turn it into text."
-        } else {
-            "Voisu sends your voice to these services to turn it into text."
-        },
+        "Voisu sends your voice to these services to turn it into text.",
         width,
         Tone::Dim,
     ));
@@ -622,35 +608,6 @@ mod tests {
                         .to_owned(),
                 ),
             }),
-        }
-    }
-
-    #[test]
-    fn the_keys_screen_shows_every_key_in_every_size() {
-        let keys = SetupEvent::Keys {
-            step: 3,
-            fields: super::super::super::setup_bridge::KEYS_ASKED
-                .map(|provider| KeyStart {
-                    provider,
-                    state: KeyState::Blank,
-                    note: None,
-                })
-                .to_vec(),
-            required: true,
-        };
-        for look in [UNICODE, NO_COLOR, ASCII] {
-            for size in SIZES {
-                let lines = screen(vec![keys.clone()], &look, size);
-                let all = lines.join("\n");
-                for provider in ["Groq", "Deepgram", "Nari Labs"] {
-                    assert!(all.contains(provider), "{provider} {size:?}\n{all}");
-                }
-                assert!(
-                    lines
-                        .iter()
-                        .all(|line| text::width(line) <= usize::from(size.0))
-                );
-            }
         }
     }
 

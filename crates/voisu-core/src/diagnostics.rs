@@ -2091,6 +2091,28 @@ mod tests {
     }
 
     #[test]
+    fn history_that_names_the_removed_nari_labs_provider_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_policy(dir.path(), RetentionPolicy::default());
+        let mut saved =
+            serde_json::to_value(DiagnosticRecord::new("from-1.9.0".to_owned(), 1)).unwrap();
+        saved["source_transcripts"] =
+            serde_json::json!([{"provider": "narilabs", "text": "hello there"}]);
+        saved["provider_timings_ms"] =
+            serde_json::json!([{"provider": "narilabs", "completed_ms": 266}]);
+        saved["selection"] = serde_json::json!("source_narilabs");
+        saved["final_transcript"] = serde_json::json!("hello there");
+        fs::write(store.history_file(), format!("{saved}\n")).unwrap();
+
+        let history = store.history().unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].source_transcripts[0].provider, Provider::Groq);
+        assert_eq!(history[0].source_transcripts[0].text, "hello there");
+        assert_eq!(history[0].provider_timings_ms[0].provider, Provider::Groq);
+        assert_eq!(history[0].selection, Some(TranscriptSelection::SourceGroq));
+    }
+
+    #[test]
     fn cleanup_read_failure_never_replaces_the_history_path() {
         let dir = tempfile::tempdir().unwrap();
         let store = store_with_policy(dir.path(), RetentionPolicy::default());

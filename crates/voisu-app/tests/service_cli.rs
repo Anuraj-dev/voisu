@@ -72,6 +72,9 @@ impl ServiceFixture {
             .env("XDG_RUNTIME_DIR", &self.runtime)
             .env("XDG_CONFIG_HOME", &self.config)
             .env("XDG_DATA_HOME", &self.data)
+            // `HOME` alone is not enough: a shell that exports XDG_STATE_HOME
+            // would send these daemons to the developer's real history.
+            .env("XDG_STATE_HOME", self.root.path().join("state"))
             .env(
                 "PATH",
                 format!("{}/fake-bin:/usr/bin:/bin", self.root.path().display()),

@@ -12,17 +12,23 @@
   // How long "You're set" stays before Home takes over.
   const DONE_MS = 2500;
 
-  let values = $state({ groq: '', deepgram: '', narilabs: '' });
-  let shown = $state({ groq: false, deepgram: false, narilabs: false });
-  let results = $state({ groq: null, deepgram: null, narilabs: null });
+  let values = $state({ groq: '', deepgram: '' });
+  let shown = $state({ groq: false, deepgram: false });
+  let results = $state({ groq: null, deepgram: null });
   let busy = $state(false);
   let done = $state(false);
   let error = $state('');
-  let startAtLogin = $state(true);
+  // Setup can come back to someone already using Voisu, such as after an
+  // update that needs a key they never saved. They keep their Start at login
+  // choice and still see What's new.
+  const returning = ui.app.seenVersion !== null;
+  let startAtLogin = $state(!returning || ui.app.autostart);
 
-  const saved = $derived({ groq: ui.app.groqSaved, deepgram: ui.app.deepgramSaved, narilabs: ui.app.narilabsSaved });
-  const missing = $derived(PROVIDERS.filter((p) => !p.optional && !saved[p.id]));
-  const canSubmit = $derived(!busy && !done && missing.every((p) => values[p.id].trim()));
+  const saved = $derived({ groq: ui.app.groqSaved, deepgram: ui.app.deepgramSaved });
+  const unsaved = $derived(PROVIDERS.filter((p) => !saved[p.id]));
+  const canSubmit = $derived(
+    !busy && !done && unsaved.length > 0 && unsaved.every((p) => values[p.id].trim()),
+  );
 
   // Local mode needs no keys: its download sits on the Dictation page.
   function useLocal() {
@@ -41,17 +47,14 @@
     finishing = true;
     error = '';
     try {
-      // null keeps a key that is already saved, or skips the optional one.
-      const pasted = (id) => values[id].trim() || null;
+      // null keeps a key that is already saved.
       const res = await invoke('save_keys', {
-        groq: pasted('groq'),
-        deepgram: pasted('deepgram'),
-        narilabs: pasted('narilabs'),
-        setup: true,
+        groq: saved.groq ? null : values.groq.trim(),
+        deepgram: saved.deepgram ? null : values.deepgram.trim(),
       });
-      results = { groq: res.groq, deepgram: res.deepgram, narilabs: res.narilabs };
+      results = { groq: res.groq, deepgram: res.deepgram };
       if (res.saved) {
-        values = { groq: '', deepgram: '', narilabs: '' };
+        values = { groq: '', deepgram: '' };
         // Saving keys switches Start at login on by default; this applies
         // the user's choice after it. A failure here is not worth blocking
         // setup over: the General page can still change it.
@@ -62,7 +65,7 @@
         }
         // A fresh install has nothing new to show: its first notes come with
         // the next update.
-        await markVersionSeen();
+        if (!returning) await markVersionSeen();
         done = true;
         await refresh();
         setTimeout(() => (finishing = false), DONE_MS);
@@ -90,11 +93,11 @@
     {#each PROVIDERS as p, i (p.id)}
       <li class:complete={saved[p.id]}>
         <span class="num" aria-hidden="true">{saved[p.id] ? '✓' : i + 1}</span>
-        <span>{p.name} key{p.optional ? ' (optional)' : ''}{#if saved[p.id]}<span class="sr">, saved</span>{/if}</span>
+        <span>{p.name} key{#if saved[p.id]}<span class="sr">, saved</span>{/if}</span>
       </li>
     {/each}
     <li class:complete={done}>
-      <span class="num" aria-hidden="true">{done ? '✓' : PROVIDERS.length + 1}</span>
+      <span class="num" aria-hidden="true">{done ? '✓' : 3}</span>
       <span>Hold the Trigger Key and speak</span>
     </li>
   </ol>
@@ -108,17 +111,14 @@
   {#each PROVIDERS as p, i (p.id)}
     <section class="card step" aria-labelledby="step-{p.id}">
       <div class="step-head">
-        <h2 id="step-{p.id}">{i + 1}. {p.name}{#if p.optional}{' '}<span class="optional">(optional)</span>{/if}</h2>
+        <h2 id="step-{p.id}">{i + 1}. {p.name}</h2>
         {#if saved[p.id]}
           <span class="ok"><span aria-hidden="true">✓</span> Saved</span>
         {:else}
-          <button type="button" class="pill" onclick={() => openKeyPage(p.id).catch(showError)}>
-            {p.optional ? 'Get an API key' : 'Get a free API key'}
-          </button>
+          <button type="button" class="pill" onclick={() => openKeyPage(p.id).catch(showError)}>Get a free API key</button>
         {/if}
       </div>
       {#if !saved[p.id]}
-        {#if p.optional}<p class="hint" id="benefit-{p.id}">{ui.app.nariBenefit}</p>{/if}
         <div class="input-wrap">
           <input
             id="key-{p.id}"
@@ -128,7 +128,6 @@
             autocapitalize="off"
             spellcheck="false"
             aria-labelledby="step-{p.id}"
-            aria-describedby={p.optional ? `benefit-${p.id}` : undefined}
             placeholder="Paste your {p.name} key"
             bind:value={values[p.id]}
             oninput={() => (results[p.id] = null)}
@@ -145,7 +144,7 @@
           </button>
         </div>
       {/if}
-      {#if results[p.id] && (!saved[p.id] || results[p.id].state === 'invalid')}
+      {#if results[p.id] && !saved[p.id]}
         <p class="hint {resultClass(results[p.id].state)}" role="status">
           <span aria-hidden="true">{GLYPH[results[p.id].state] ?? '•'}</span>
           {results[p.id].message}
@@ -283,10 +282,6 @@
   h2 {
     font-size: 15px;
     font-weight: 600;
-  }
-  .optional {
-    font-weight: 400;
-    color: var(--text-2);
   }
   .login {
     display: flex;

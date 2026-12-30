@@ -101,15 +101,6 @@ pub use prompt_rendering::{
 
 mod dictation_grammar;
 
-mod cloud_route;
-pub use cloud_route::{
-    CloudRoute, NARILABS_KEY_BENEFIT, NARILABS_KEY_PROMPT, NARILABS_OFFER, NarilabsFailure,
-};
-
-mod devanagari;
-mod single_provider_fixes;
-pub use single_provider_fixes::apply_single_provider_fixes;
-
 mod local_baseline;
 pub use local_baseline::{
     LOCAL_BASELINE_CONTRACT_ID, LocalBaseline, LocalBaselineOptions, LocalTiming, PauseBoundary,
@@ -501,10 +492,6 @@ pub struct ProviderFailure {
     pub provider: Provider,
     pub stage: ProviderFailureStage,
     pub diagnostic: String,
-    /// Why Nari Labs failed, so Home can say it after a Recording that
-    /// Deepgram delivered alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub narilabs: Option<NarilabsFailure>,
 }
 
 impl ProviderFailure {
@@ -517,19 +504,6 @@ impl ProviderFailure {
             provider,
             stage,
             diagnostic: diagnostic.into(),
-            narilabs: None,
-        }
-    }
-
-    /// A Provider that ran and gave no Source Transcript, with Nari Labs'
-    /// category when it is the one.
-    fn unanswered(provider: Provider, stage: ProviderFailureStage, error: &BoundaryError) -> Self {
-        Self {
-            narilabs: (provider == Provider::Narilabs).then(|| {
-                NarilabsFailure::from_runtime_message(error.public_message())
-                    .unwrap_or(NarilabsFailure::Unreachable)
-            }),
-            ..Self::new(provider, stage, error.diagnostic())
         }
     }
 }
@@ -919,10 +893,11 @@ impl CapturedAudio {
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Deepgram,
+    /// Voisu 1.7 to 1.9.0 could run Nari Labs in Groq's place. History they
+    /// saved still names it; reading it as Groq keeps those Recordings, where
+    /// an unknown name would drop them.
+    #[serde(alias = "narilabs")]
     Groq,
-    /// Nari Labs realtime speech-to-text. With its key saved it takes Groq's
-    /// place beside Deepgram (see [`CloudRoute`]).
-    Narilabs,
 }
 
 impl Provider {
@@ -930,7 +905,6 @@ impl Provider {
         match self {
             Self::Deepgram => "Deepgram",
             Self::Groq => "Groq",
-            Self::Narilabs => "Nari Labs",
         }
     }
 
@@ -938,7 +912,6 @@ impl Provider {
         match self {
             Self::Deepgram => "VOISU_DEEPGRAM_API_KEY",
             Self::Groq => "VOISU_GROQ_API_KEY",
-            Self::Narilabs => "VOISU_NARILABS_API_KEY",
         }
     }
 
@@ -946,7 +919,6 @@ impl Provider {
         match self {
             Self::Deepgram => "deepgram",
             Self::Groq => "groq",
-            Self::Narilabs => "narilabs",
         }
     }
 }
@@ -1238,9 +1210,6 @@ pub fn provider_free_tier_hint(provider: Provider) -> &'static str {
         Provider::Groq => {
             "Groq's free tier covers ~2000 requests and 28,800 audio-seconds per day — ample for daily dictation; create a key at https://console.groq.com/keys"
         }
-        Provider::Narilabs => {
-            "Nari Labs bills qwen3-asr at $0.06 per audio hour; create a key at https://app.narilabs.com/keys"
-        }
     }
 }
 
@@ -1280,9 +1249,6 @@ pub fn sanitize_source_transcript_text(text: &str) -> String {
 /// that phrase from real dictation; an empty Deepgram answer is the evidence
 /// of silence. A failed or disabled Deepgram leaves no source, so it never
 /// counts as silence.
-///
-/// Nari Labs writes Hindi in Devanagari and digit strings as words, so its
-/// text first gets the fixes that make it comparable with Deepgram's.
 #[must_use]
 pub fn sanitize_source_transcripts(
     sources: impl IntoIterator<Item = SourceTranscript>,
@@ -1291,11 +1257,7 @@ pub fn sanitize_source_transcripts(
         .into_iter()
         .map(|source| SourceTranscript {
             provider: source.provider,
-            text: if source.provider == Provider::Narilabs {
-                sanitize_source_transcript_text(&apply_single_provider_fixes(&source.text))
-            } else {
-                sanitize_source_transcript_text(&source.text)
-            },
+            text: sanitize_source_transcript_text(&source.text),
         })
         .collect();
     let deepgram_heard_nothing = sanitized
@@ -1474,8 +1436,9 @@ pub enum TranscriptSelection {
     Repaired,
     IntentReconstructed,
     SourceDeepgram,
+    /// Also what `source_narilabs` in older history reads as; see [`Provider`].
+    #[serde(alias = "source_narilabs")]
     SourceGroq,
-    SourceNarilabs,
 }
 
 impl TranscriptSelection {
@@ -1483,7 +1446,6 @@ impl TranscriptSelection {
         match provider {
             Provider::Deepgram => Self::SourceDeepgram,
             Provider::Groq => Self::SourceGroq,
-            Provider::Narilabs => Self::SourceNarilabs,
         }
     }
 }
@@ -1534,17 +1496,6 @@ pub struct IntentReconstructionAttempt {
 pub enum PreparedTranscriptDecision {
     Ready(TranscriptDecision),
     Reconstruct(IntentReconstructionAttempt),
-}
-
-/// Deepgram's Source Transcript and its partner's (Groq's or Nari Labs').
-fn source_pair(sources: &[SourceTranscript]) -> Option<(&SourceTranscript, &SourceTranscript)> {
-    let deepgram = sources
-        .iter()
-        .find(|source| source.provider == Provider::Deepgram)?;
-    let partner = sources
-        .iter()
-        .find(|source| source.provider != Provider::Deepgram)?;
-    Some((deepgram, partner))
 }
 
 pub struct TranscriptDecisionPipeline<M> {
@@ -1639,8 +1590,15 @@ impl<M: ReconciliationModel> TranscriptDecisionPipeline<M> {
         sources = sanitize_source_transcripts(sources);
         sources.retain(|source| !source.text.is_empty());
         sources.sort_by_key(|source| source.provider);
-        if let Some((deepgram, partner)) = source_pair(&sources) {
-            let classification = source_pair_classification(&deepgram.text, &partner.text);
+        if let (Some(deepgram), Some(groq)) = (
+            sources
+                .iter()
+                .find(|source| source.provider == Provider::Deepgram),
+            sources
+                .iter()
+                .find(|source| source.provider == Provider::Groq),
+        ) {
+            let classification = source_pair_classification(&deepgram.text, &groq.text);
             if let Some(eligibility) = classification.intent_eligibility() {
                 let mut fallback = safe_source_fallback(
                     &sources,
@@ -2038,32 +1996,36 @@ impl<M: ReconciliationModel> TranscriptDecisionPipeline<M> {
             }));
         }
         sources.sort_by_key(|source| source.provider);
-        if let Some((deepgram, partner)) = source_pair(&sources) {
-            let classification = source_pair_classification(&deepgram.text, &partner.text);
+        if let (Some(deepgram), Some(groq)) = (
+            sources
+                .iter()
+                .find(|source| source.provider == Provider::Deepgram),
+            sources
+                .iter()
+                .find(|source| source.provider == Provider::Groq),
+        ) {
+            let classification = source_pair_classification(&deepgram.text, &groq.text);
             if classification.is_near_identical() {
                 let lexically_identical = classification.is_lexically_identical();
                 // Word-for-word equal texts differ only in rendering, so the
                 // three formatting signals decide them. Texts whose words
-                // differ keep the partner's text, always: the difference may be a
+                // differ keep the Groq default, always: the difference may be a
                 // mishearing or a change of meaning, and nothing available here
                 // tells the two apart — English antonyms and negations are
                 // minimal edits of the words they invert. A lost formatting
                 // improvement is recoverable; text whose meaning is inverted is
                 // not, because the user cannot see that it happened.
                 let (winner, evidence) = if lexically_identical {
-                    near_identical_selection(&deepgram.text, partner, &self.dictionary_terms)
+                    near_identical_selection(&deepgram.text, &groq.text, &self.dictionary_terms)
                 } else {
                     (
                         GateWinner::Right,
-                        format!(
-                            "lexically different Source Transcripts; kept the {} default because a difference in words may be a change of meaning",
-                            partner.provider.cli_label()
-                        ),
+                        "lexically different Source Transcripts; kept the Groq default because a difference in words may be a change of meaning".to_owned(),
                     )
                 };
                 let selected = match winner {
                     GateWinner::Left => deepgram,
-                    GateWinner::Right => partner,
+                    GateWinner::Right => groq,
                 };
                 if let Some(reason) =
                     non_contraction_quality_failure_reason(&selected.text, &sources)
@@ -2080,8 +2042,8 @@ impl<M: ReconciliationModel> TranscriptDecisionPipeline<M> {
                 return Ok(TranscriptDecision {
                     transcript: Transcript(selected.text.trim().to_owned()),
                     selection: match selected.provider {
+                        Provider::Deepgram => TranscriptSelection::SourceDeepgram,
                         Provider::Groq => TranscriptSelection::NearIdenticalGroq,
-                        provider => TranscriptSelection::from_provider(provider),
                     },
                     validation_reason: format!(
                         "near-identical Source Transcripts passed validation; {evidence}"
@@ -2109,18 +2071,21 @@ impl<M: ReconciliationModel> TranscriptDecisionPipeline<M> {
             // the merge and select the Source Transcript the evidence supports.
             // Real disagreements over shared content still fall through to
             // reconciliation.
-            if let Some(gate) = source_quality_gate(&deepgram.text, &partner.text) {
-                // The caller passes (deepgram.text, partner.text) in that order, so
-                // Left maps to Deepgram and Right to its partner. The gate itself holds
+            if let Some(gate) = source_quality_gate(&deepgram.text, &groq.text) {
+                // The caller passes (deepgram.text, groq.text) in that order, so
+                // Left maps to Deepgram and Right to Groq. The gate itself holds
                 // no provider preference.
                 let winner = match gate.winner {
                     GateWinner::Left => deepgram,
-                    GateWinner::Right => partner,
+                    GateWinner::Right => groq,
                 };
                 if non_contraction_quality_failure_reason(&winner.text, &sources).is_none() {
                     return Ok(TranscriptDecision {
                         transcript: Transcript(winner.text.trim().to_owned()),
-                        selection: TranscriptSelection::from_provider(winner.provider),
+                        selection: match winner.provider {
+                            Provider::Deepgram => TranscriptSelection::SourceDeepgram,
+                            Provider::Groq => TranscriptSelection::SourceGroq,
+                        },
                         validation_reason:
                             "catastrophically divergent Source Transcripts; selected the better source without merging"
                                 .to_owned(),
@@ -2230,7 +2195,10 @@ impl<M: ReconciliationModel> TranscriptDecisionPipeline<M> {
         }
         Ok(TranscriptDecision {
             transcript: Transcript(source.text.trim().to_owned()),
-            selection: TranscriptSelection::from_provider(source.provider),
+            selection: match source.provider {
+                Provider::Deepgram => TranscriptSelection::SourceDeepgram,
+                Provider::Groq => TranscriptSelection::SourceGroq,
+            },
             validation_reason: "Source Transcript passed validation".to_owned(),
             fallback_reason: None,
             reconciliation_requested: false,
@@ -2405,7 +2373,10 @@ fn contraction_source_fallback(
     })?;
     Ok(TranscriptDecision {
         transcript: Transcript(source.text.trim().to_owned()),
-        selection: TranscriptSelection::from_provider(source.provider),
+        selection: match source.provider {
+            Provider::Deepgram => TranscriptSelection::SourceDeepgram,
+            Provider::Groq => TranscriptSelection::SourceGroq,
+        },
         validation_reason: "fuller safe Source Transcript delivered after a rejected contraction"
             .to_owned(),
         fallback_reason: Some(reason),
@@ -2475,7 +2446,10 @@ fn safe_source_fallback(
     })?;
     Ok(TranscriptDecision {
         transcript: Transcript(source.text.trim().to_owned()),
-        selection: TranscriptSelection::from_provider(source.provider),
+        selection: match source.provider {
+            Provider::Deepgram => TranscriptSelection::SourceDeepgram,
+            Provider::Groq => TranscriptSelection::SourceGroq,
+        },
         validation_reason: "safe Source Transcript selected by existing evidence tiers".to_owned(),
         fallback_reason: Some(reason),
         reconciliation_requested,
@@ -2770,7 +2744,10 @@ fn source_fallback_decision(
 ) -> TranscriptDecision {
     TranscriptDecision {
         transcript: Transcript(source.text.trim().to_owned()),
-        selection: TranscriptSelection::from_provider(source.provider),
+        selection: match source.provider {
+            Provider::Deepgram => TranscriptSelection::SourceDeepgram,
+            Provider::Groq => TranscriptSelection::SourceGroq,
+        },
         validation_reason,
         fallback_reason: Some(reason),
         reconciliation_requested,
@@ -2814,15 +2791,37 @@ fn complete_source_preference<'a>(
     };
     let material = fuller > 0 && (shorter as f64 / fuller as f64) < MATERIAL_COMPLETENESS_RATIO;
     let diagnostic = format!(
-        "materially fuller safe Source Transcript selected; raw words {0}={2} {1}={3}; adjusted coverage {0}={4} {1}={5}; repetition discount {0}={6} {1}={7}; selected provider={8}; confidence high; safety passed",
-        left.provider.cli_label(),
-        right.provider.cli_label(),
-        left_words.len(),
-        right_words.len(),
-        left_coverage,
-        right_coverage,
-        left_discount,
-        right_discount,
+        "materially fuller safe Source Transcript selected; raw words Deepgram={} Groq={}; adjusted coverage Deepgram={} Groq={}; repetition discount Deepgram={} Groq={}; selected provider={}; confidence high; safety passed",
+        if left.provider == Provider::Deepgram {
+            left_words.len()
+        } else {
+            right_words.len()
+        },
+        if left.provider == Provider::Groq {
+            left_words.len()
+        } else {
+            right_words.len()
+        },
+        if left.provider == Provider::Deepgram {
+            left_coverage
+        } else {
+            right_coverage
+        },
+        if left.provider == Provider::Groq {
+            left_coverage
+        } else {
+            right_coverage
+        },
+        if left.provider == Provider::Deepgram {
+            left_discount
+        } else {
+            right_discount
+        },
+        if left.provider == Provider::Groq {
+            left_discount
+        } else {
+            right_discount
+        },
         source.provider.cli_label(),
     );
     CompleteSourcePreference {
@@ -3616,10 +3615,10 @@ impl FormattingComparison {
 
 fn near_identical_selection(
     left: &str,
-    right: &SourceTranscript,
+    right: &str,
     dictionary_terms: &[String],
 ) -> (GateWinner, String) {
-    let comparison = compare_formatting(left, &right.text, dictionary_terms);
+    let comparison = compare_formatting(left, right, dictionary_terms);
     let measurements = &comparison.measurements;
     if comparison.favours_left() {
         (
@@ -3630,8 +3629,7 @@ fn near_identical_selection(
         (
             GateWinner::Right,
             format!(
-                "defaulted to {} because formatting evidence was not one-sided ({measurements})",
-                right.provider.cli_label()
+                "defaulted to Groq because formatting evidence was not one-sided ({measurements})"
             ),
         )
     }
@@ -4450,12 +4448,6 @@ impl ProviderCoordinator {
     }
 
     pub async fn stream_audio(&mut self, chunk: AudioChunk) -> Result<(), BoundaryError> {
-        // Attribute by each stream's own Provider, not by slot: the second
-        // slot carries Nari Labs instead of Groq while its key is saved.
-        let slots = [
-            self.streams.deepgram.provider(),
-            self.streams.groq.provider(),
-        ];
         let deepgram = self.streams.deepgram.send_audio(chunk.clone());
         let groq = self.streams.groq.send_audio(chunk);
         let (deepgram, groq) = tokio::join!(deepgram, groq);
@@ -4465,7 +4457,7 @@ impl ProviderCoordinator {
         // broke and where.
         let mut failures = Vec::new();
         let mut first_error: Option<BoundaryError> = None;
-        for (provider, result) in slots.into_iter().zip([deepgram, groq]) {
+        for (provider, result) in [(Provider::Deepgram, deepgram), (Provider::Groq, groq)] {
             if let Err(error) = result {
                 failures.push(ProviderFailure::new(
                     provider,
@@ -4513,20 +4505,12 @@ impl ProviderCoordinator {
             mut deepgram,
             mut groq,
         } = self.streams;
-        // Failures and evidence are attributed by each stream's own Provider
-        // (see `stream_audio`).
-        let deepgram_provider = deepgram.provider();
-        let groq_provider = groq.provider();
         let mut deepgram_done = false;
         let mut groq_done = false;
         let mut deadline_elapsed = false;
         let mut transcripts = Vec::new();
         let mut timings_ms = Vec::new();
         let mut provider_failures: Vec<ProviderFailure> = Vec::new();
-        // Each failed completion's own public message, when it set one (e.g.
-        // Nari Labs saying the key was refused). Kept so the aggregated error
-        // below can still tell the user why, instead of the generic copy.
-        let mut public_messages: Vec<&'static str> = Vec::new();
         // A failure aborting the losing (deadline) stream. It becomes the error
         // ONLY when no provider succeeded; when a winner exists it must never
         // erase that winner, so it is instead annotated onto the loser's entry.
@@ -4555,14 +4539,11 @@ impl ProviderCoordinator {
                                 });
                                 transcripts.push(source);
                             }
-                            Err(error) => {
-                                public_messages.extend(error.public_message);
-                                provider_failures.push(ProviderFailure::unanswered(
-                                    deepgram_provider,
-                                    ProviderFailureStage::Completion,
-                                    &error,
-                                ));
-                            }
+                            Err(error) => provider_failures.push(ProviderFailure::new(
+                                Provider::Deepgram,
+                                ProviderFailureStage::Completion,
+                                error.diagnostic().to_owned(),
+                            )),
                         }
                     }
                     result = &mut groq_completion, if !groq_done => {
@@ -4575,14 +4556,11 @@ impl ProviderCoordinator {
                                 });
                                 transcripts.push(source);
                             }
-                            Err(error) => {
-                                public_messages.extend(error.public_message);
-                                provider_failures.push(ProviderFailure::unanswered(
-                                    groq_provider,
-                                    ProviderFailureStage::Completion,
-                                    &error,
-                                ));
-                            }
+                            Err(error) => provider_failures.push(ProviderFailure::new(
+                                Provider::Groq,
+                                ProviderFailureStage::Completion,
+                                error.diagnostic().to_owned(),
+                            )),
                         }
                     }
                     _ = &mut deadline => {
@@ -4603,25 +4581,21 @@ impl ProviderCoordinator {
         let groq_word_confidences = groq.word_confidences();
 
         if deadline_elapsed {
-            let missed_deadline = BoundaryError::new(
-                BoundaryKind::Provider,
-                "Provider Deadline elapsed before completion",
-            );
             // A provider that never produced a Source Transcript before the
             // Provider Deadline is abandoned below — record its absence so it is
             // visible in history rather than silently missing.
             if !deepgram_done {
-                provider_failures.push(ProviderFailure::unanswered(
-                    deepgram_provider,
+                provider_failures.push(ProviderFailure::new(
+                    Provider::Deepgram,
                     ProviderFailureStage::ProviderDeadline,
-                    &missed_deadline,
+                    "Provider Deadline elapsed before completion",
                 ));
             }
             if !groq_done {
-                provider_failures.push(ProviderFailure::unanswered(
-                    groq_provider,
+                provider_failures.push(ProviderFailure::new(
+                    Provider::Groq,
                     ProviderFailureStage::ProviderDeadline,
-                    &missed_deadline,
+                    "Provider Deadline elapsed before completion",
                 ));
             }
             let abort_pending = async move {
@@ -4672,15 +4646,7 @@ impl ProviderCoordinator {
                             .collect::<Vec<_>>()
                             .join("; ")
                     };
-                    let error = BoundaryError::new(BoundaryKind::Provider, detail);
-                    // One explicit reason, shared by every failure that gave
-                    // one, is the user's answer; conflicting ones fall back to
-                    // the generic copy.
-                    public_messages.dedup();
-                    match public_messages.as_slice() {
-                        [message] => error.with_public_message(message),
-                        _ => error,
-                    }
+                    BoundaryError::new(BoundaryKind::Provider, detail)
                 }
             };
             Err(error.with_provider_failures(provider_failures))
@@ -4710,13 +4676,13 @@ impl ProviderCoordinator {
                     let mut word_confidences = Vec::new();
                     if !deepgram_word_confidences.is_empty() {
                         word_confidences.push(ProviderWordConfidences {
-                            provider: deepgram_provider,
+                            provider: Provider::Deepgram,
                             words: deepgram_word_confidences,
                         });
                     }
                     if !groq_word_confidences.is_empty() {
                         word_confidences.push(ProviderWordConfidences {
-                            provider: groq_provider,
+                            provider: Provider::Groq,
                             words: groq_word_confidences,
                         });
                     }

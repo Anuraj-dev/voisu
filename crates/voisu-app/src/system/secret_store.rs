@@ -217,7 +217,11 @@ impl SecretStore for SecretToolStore {
                     None => Err(BoundaryError::new(
                         BoundaryKind::SecretStorage,
                         "no stored credential for provider",
-                    )),
+                    )
+                    .with_public_message(match provider {
+                        Provider::Groq => "No Groq key saved; run voisu setup",
+                        Provider::Deepgram => "No Deepgram key saved; run voisu setup",
+                    })),
                 },
                 // Keyring unreachable: only warn about reading the file when we
                 // actually read one; otherwise surface the keyring's real problem.
@@ -317,7 +321,6 @@ fn load_primary(provider: Provider) -> LoadPrimary {
             let name = match provider {
                 Provider::Groq => "VOISU_TEST_STORED_GROQ_CREDENTIAL",
                 Provider::Deepgram => "VOISU_TEST_STORED_DEEPGRAM_CREDENTIAL",
-                Provider::Narilabs => "VOISU_TEST_STORED_NARILABS_CREDENTIAL",
             };
             return match std::env::var(name)
                 .ok()

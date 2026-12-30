@@ -19,6 +19,8 @@ const SCREENS = [
   'setup',
   'setup-partial',
   'setup-error',
+  // Already using Voisu, but the keys it now needs were never saved.
+  'setup-returning',
   'home',
   'recording',
   'processing',
@@ -26,7 +28,7 @@ const SCREENS = [
   'hook-down',
   // A pending update whose manifest carried notes.
   'update',
-  // Just updated from 1.7.0: the What's new dialog opens, with Add key.
+  // Just updated from 0.77.0: the What's new dialog opens.
   'updated',
   'star',
   'star-closed',
@@ -36,41 +38,16 @@ const SCREENS = [
   'replace-key',
   // Dictation with the overlay in move mode.
   'overlay-moving',
-  // Home with the one-time Nari Labs offer; API keys with its field open;
-  // Home after Nari Labs failed (`&failure=rejected|no_credits|unreachable`;
-  // `&keys=nari` leaves no Deepgram key, so nothing was delivered).
-  'nari-offer',
-  'nari-key',
-  'nari-failed',
 ];
 if (!SCREENS.includes(screen)) console.warn(`unknown ?screen=${asked}; try ${SCREENS.join(', ')}`);
 const pending = screen === 'update' || screen === 'whats-new-pending';
 
 const inSetup = screen.startsWith('setup');
-const cloudKeys = !inSetup && params.get('keys') !== 'nari';
-const failure = params.get('failure') ?? 'rejected';
-// The runtime failure copy, as voisu_core::NarilabsFailure sends it.
-const FAILURES = {
-  rejected: 'Nari Labs refused your key. Replace it in Settings.',
-  no_credits: 'Nari Labs credits ran out. Top up at app.narilabs.com.',
-  unreachable: "Couldn't reach Nari Labs. Try again.",
-};
-const FALLBACKS = {
-  rejected: 'Nari Labs refused your key, so Voisu used Deepgram alone.',
-  no_credits: 'Nari Labs credits ran out, so Voisu used Deepgram alone.',
-  unreachable: "Couldn't reach Nari Labs, so Voisu used Deepgram alone.",
-};
 const state = {
-  groqSaved: cloudKeys || screen === 'setup-partial',
-  deepgramSaved: cloudKeys,
-  narilabsSaved: screen === 'nari-failed' || params.has('nari'),
-  // As voisu_core words them.
-  nariBenefit: 'Add it and Cloud switches to Nari Labs + Deepgram. $0.06 per audio hour.',
-  nariOffer: screen === 'nari-offer' || screen === 'nari-key' ? 'Cloud now makes fewer mistakes with a Nari Labs key.' : null,
-  nariFailure: screen === 'nari-failed' ? (cloudKeys ? FALLBACKS : FAILURES)[failure] : null,
-  nariFailureMessages: Object.values(FAILURES),
-  autostart: true,
-  version: '1.9.0',
+  groqSaved: !inSetup || screen === 'setup-partial',
+  deepgramSaved: !inSetup,
+  autostart: screen !== 'setup-returning',
+  version: '0.79.0',
   autoPaste: true,
   overlayPosition: null,
   overlayMoving: false,
@@ -102,7 +79,7 @@ const state = {
         inputMonitoring: screen !== 'hook-down',
       }
     : null,
-  updateVersion: pending ? '1.9.1' : null,
+  updateVersion: pending ? '0.79.0' : null,
   updateNotes: pending
     ? [
         { kind: 'new', text: 'Pick a microphone in Dictation settings.' },
@@ -110,8 +87,8 @@ const state = {
         { kind: 'fixed', text: 'Paste no longer drops the first letter in some terminals.', platforms: ['windows'] },
       ]
     : null,
-  // A fresh install has seen nothing; `updated` last saw 1.7.0.
-  seenVersion: inSetup ? null : screen === 'updated' ? '1.7.0' : '1.9.0',
+  // A fresh install has seen nothing; `updated` last saw 0.77.0.
+  seenVersion: ['updated', 'setup-returning'].includes(screen) ? '0.77.0' : inSetup ? null : '0.79.0',
   starPrompt: true,
   // `star` shows the banner; `star-closed` is after its × (Settings still
   // carries the Support card, as on every screen).
@@ -185,9 +162,7 @@ const transcript = inSetup
   ? null
   : "Can we move the design review to Thursday at three? I'll send the updated mockups before then.";
 
-const NAMES = { groq: 'Groq', deepgram: 'Deepgram', narilabs: 'Nari Labs' };
-const name = (provider) => NAMES[provider];
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const name = (provider) => (provider === 'groq' ? 'Groq' : 'Deepgram');
 const check = (provider, key, saved) => {
   if (key == null) return saved ? { state: 'kept', message: 'Keeping your saved key.' } : { state: 'missing', message: `Paste a ${name(provider)} key.` };
   return key.includes('wrong')
@@ -314,27 +289,15 @@ const COMMANDS = {
   reset_overlay_position: () => (state.overlayPosition = null),
   set_autostart: ({ enabled }) => (state.autostart = enabled),
   set_boost_words: ({ words }) => (state.boostWords = [...new Set(words.map((w) => w.trim()).filter(Boolean))]),
-  // As the backend: Setup needs Groq and Deepgram; API keys checks only the
-  // pasted one.
-  save_keys: async ({ groq, deepgram, narilabs, setup }) => {
-    await sleep(600);
-    const pasted = { groq, deepgram, narilabs };
-    const res = { groq: null, deepgram: null, narilabs: null };
-    for (const id of Object.keys(pasted)) {
-      if ((setup && id !== 'narilabs') || pasted[id] != null) res[id] = check(id, pasted[id], state[`${id}Saved`]);
-    }
-    res.saved = Object.values(res).every((r) => !r || r.state === 'valid' || r.state === 'kept');
+  save_keys: async ({ groq, deepgram }) => {
+    await new Promise((r) => setTimeout(r, 600));
+    const res = { groq: check('groq', groq, state.groqSaved), deepgram: check('deepgram', deepgram, state.deepgramSaved) };
+    res.saved = [res.groq, res.deepgram].every((r) => r.state === 'valid' || r.state === 'kept');
     if (res.saved) {
-      for (const id of Object.keys(pasted)) if (pasted[id] != null) state[`${id}Saved`] = true;
-      if (setup || narilabs) state.nariOffer = null;
-      if (narilabs) state.nariFailure = null;
+      state.groqSaved = state.deepgramSaved = true;
       emit('state-changed', null);
     }
     return res;
-  },
-  dismiss_nari_offer: () => {
-    state.nariOffer = null;
-    emit('state-changed', null);
   },
   open_key_page: ({ provider }) => console.info('mock: open key page', provider),
   open_guide: () => console.info('mock: open guide'),
@@ -418,11 +381,6 @@ async function drive() {
   } else if (screen === 'replace-key') {
     await open('keys');
     (await until(() => $('button[aria-label="Replace Groq key"]'))).click();
-  } else if (screen === 'nari-key') {
-    (await until(() => [...document.querySelectorAll('.nari-offer button')].find((b) => b.textContent.trim() === 'Add key'))).click();
-  } else if (screen === 'nari-failed' && !cloudKeys) {
-    await until(() => hasListener('recording-state'));
-    emit('recording-state', { state: 'error', message: FAILURES[failure] });
   }
 }
 // The overlay page has its own driver.

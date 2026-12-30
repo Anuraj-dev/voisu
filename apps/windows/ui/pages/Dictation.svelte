@@ -192,11 +192,6 @@
     }
   }
 
-  // Who transcribes with Cloud, as voisu_core::CloudRoute picks it.
-  const cloudServices = $derived(
-    !app.narilabsSaved ? 'Groq and Deepgram' : app.deepgramSaved ? 'Nari Labs and Deepgram' : 'Nari Labs',
-  );
-
   let positionBusy = $state(false);
   const moving = $derived(app.overlayMoving);
 
@@ -420,7 +415,6 @@
   <ErrorLine message={errors.position} />
 </div>
 
-<!-- Only Windows has a choice here: Cloud or Local. -->
 {#if local}
   <h2 class="group-label" id="transcription-title">Transcription</h2>
   <div class="group" role="group" aria-labelledby="transcription-title">
@@ -434,7 +428,7 @@
             {:else if app.mode === 'local'}
               Local: on this PC. Nothing you say leaves it.
             {:else}
-              Cloud: {cloudServices}, with your keys.
+              Cloud: Deepgram and Groq. Fastest, needs your keys.
             {/if}
           </span>
         </span>

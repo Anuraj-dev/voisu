@@ -196,9 +196,7 @@ fn row_line(app: &App, look: &Look, width: usize, row: SettingsRow) -> Line<'sta
     let label = if value.is_empty() {
         row.label().to_owned()
     } else {
-        // A label as wide as the column still keeps one space before its value.
-        let width = LABEL_WIDTH.max(text::width(row.label()) + 1);
-        format!("{:<width$}", row.label())
+        format!("{:<LABEL_WIDTH$}", row.label())
     };
     Pieces::new(look)
         .add(marker, label_tone)

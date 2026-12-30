@@ -6,8 +6,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use voisu_core::{
-    AsrMode, Command, Credential, DiagnosticRecord, KeyDiagnosis, KeyLocation, NarilabsFailure,
-    Provider, ProviderKeyStatus, SecretStore, Transcript,
+    AsrMode, Command, Credential, DiagnosticRecord, KeyDiagnosis, KeyLocation, Provider,
+    ProviderKeyStatus, SecretStore, Transcript,
 };
 
 use crate::config;
@@ -239,7 +239,6 @@ pub fn execute(job: Job, replies: &Sender<Reply>) {
         )),
         Job::Star => send(star()),
         Job::CloseStar => send(close_star()),
-        Job::DismissNariNotice => send(dismiss_nari_notice()),
         Job::SetEngine { mode, local_ready } => send(set_engine(mode, local_ready)),
         Job::AddTerm(term) => send(dictionary_result(
             crate::dictionary::add_user_term(&term),
@@ -307,27 +306,6 @@ fn load_settings() -> SettingsSnapshot {
         // comes back without waiting for a dictation.
         star_line: crate::star_prompt::state_path()
             .is_some_and(|path| crate::star_prompt::line_shows(&path, star_prompt, &today())),
-        nari_notice: crate::nari_notice::line_shows(
-            crate::nari_notice::state_path().as_deref(),
-            !crate::local_setup::is_local_mode(),
-            || !keys_missing(&mut SecretToolStore, &[Provider::Narilabs]),
-        ),
-    }
-}
-
-/// Records that the Nari Labs offer was answered. Quiet when it saves:
-/// the Home line is already gone.
-fn dismiss_nari_notice() -> Reply {
-    let saved = crate::nari_notice::state_path()
-        .ok_or_else(|| "no state folder".to_owned())
-        .and_then(|path| crate::nari_notice::mark_done(&path).map_err(|error| error.to_string()));
-    match saved {
-        Ok(()) => Reply::Settings(load_settings()),
-        Err(error) => Reply::Applied {
-            kind: Tone::Caution,
-            text: format!("Couldn't save that: {error}"),
-            refresh: &[Refresh::Settings],
-        },
     }
 }
 
@@ -510,22 +488,16 @@ fn close_star() -> Reply {
     }
 }
 
-/// Setup has not run when Cloud mode has no key stored at all. A locked or
-/// missing keyring is a different problem, and the doctor reports it.
+/// Setup has not run when Cloud mode has no key stored for either Provider. A
+/// locked or missing keyring is a different problem, and the doctor reports it.
 fn setup_needed() -> bool {
     if crate::local_setup::is_local_mode() {
         return false;
     }
-    keys_missing(
-        &mut SecretToolStore,
-        &[Provider::Groq, Provider::Deepgram, Provider::Narilabs],
-    )
-}
-
-fn keys_missing(store: &mut dyn SecretStore, providers: &[Provider]) -> bool {
-    providers
-        .iter()
-        .all(|provider| matches!(store.diagnose(*provider), KeyDiagnosis::Absent))
+    let mut store = SecretToolStore;
+    [Provider::Groq, Provider::Deepgram]
+        .into_iter()
+        .all(|provider| matches!(store.diagnose(provider), KeyDiagnosis::Absent))
 }
 
 fn client_error_message(error: DaemonClientError) -> String {
@@ -578,11 +550,6 @@ pub fn history_item(record: &DiagnosticRecord, now_ms: u64) -> HistoryItem {
             &value,
             &RenderStyle::plain(now_ms),
         )),
-        nari_failure: record
-            .error
-            .as_deref()
-            .and_then(NarilabsFailure::from_runtime_message)
-            .or_else(|| record.provider_failures.iter().find_map(|f| f.narilabs)),
     }
 }
 
@@ -723,12 +690,6 @@ pub fn save_key(
                 format!("{name} rejected that key. Nothing was saved."),
             );
         }
-        ProviderKeyStatus::QuotaExhausted if provider == Provider::Narilabs => {
-            return (
-                Tone::Failure,
-                NarilabsFailure::NoCredits.key_check_message().to_owned(),
-            );
-        }
         ProviderKeyStatus::RateLimited
         | ProviderKeyStatus::QuotaExhausted
         | ProviderKeyStatus::Unreachable => {
@@ -835,22 +796,10 @@ mod tests {
         saved: Vec<Provider>,
         location: Option<KeyLocation>,
         refuse: bool,
-        /// `load` finds no key, as with a locked or empty keyring.
-        unreadable: bool,
-        /// `diagnose` finds no key for these providers only.
-        absent: Vec<Provider>,
-        /// `diagnose` says the keyring is locked.
-        locked: bool,
     }
 
     impl SecretStore for Store {
         fn load(&mut self, _: Provider) -> Result<Credential, BoundaryError> {
-            if self.unreadable {
-                return Err(BoundaryError::new(
-                    voisu_core::BoundaryKind::SecretStorage,
-                    "no key",
-                ));
-            }
             Credential::new("stored".to_owned())
         }
 
@@ -865,13 +814,7 @@ mod tests {
             Ok(())
         }
 
-        fn diagnose(&mut self, provider: Provider) -> KeyDiagnosis {
-            if self.locked {
-                return KeyDiagnosis::Locked;
-            }
-            if self.unreadable || self.absent.contains(&provider) {
-                return KeyDiagnosis::Absent;
-            }
+        fn diagnose(&mut self, _: Provider) -> KeyDiagnosis {
             KeyDiagnosis::Found {
                 location: self.location.unwrap_or(KeyLocation::Keyring),
                 credential: Credential::new("stored".to_owned()).expect("valid"),
@@ -939,21 +882,6 @@ mod tests {
     }
 
     #[test]
-    fn setup_is_needed_only_when_every_cloud_key_is_absent() {
-        let all = [Provider::Groq, Provider::Deepgram, Provider::Narilabs];
-        let none = &mut Store {
-            absent: all.to_vec(),
-            ..Store::default()
-        };
-        assert!(keys_missing(none, &all));
-        let only_nari = &mut Store {
-            absent: vec![Provider::Groq, Provider::Deepgram],
-            ..Store::default()
-        };
-        assert!(!keys_missing(only_nari, &all));
-    }
-
-    #[test]
     fn a_store_failure_is_reported_and_the_key_stays_out_of_the_words() {
         let mut store = Store {
             refuse: true,
@@ -984,32 +912,6 @@ mod tests {
                 "Engine set to Local for your next Recording"
             ),
             "Engine set to Local."
-        );
-    }
-
-    #[test]
-    fn a_nari_labs_failure_is_read_with_and_without_a_transcript() {
-        let mut lost = DiagnosticRecord::new("failed".to_owned(), 1);
-        for failure in NarilabsFailure::ALL {
-            lost.error = Some(failure.runtime_message().to_owned());
-            assert_eq!(history_item(&lost, 1).nari_failure, Some(failure));
-        }
-        lost.error = Some("Groq timed out".to_owned());
-        assert_eq!(history_item(&lost, 1).nari_failure, None);
-
-        // Deepgram delivered alone: only the provider failure knows why.
-        let mut delivered = DiagnosticRecord::new("delivered".to_owned(), 1);
-        delivered.final_transcript = Some("Hello.".to_owned());
-        let mut failure = voisu_core::ProviderFailure::new(
-            Provider::Narilabs,
-            voisu_core::ProviderFailureStage::Completion,
-            "Nari Labs reported INSUFFICIENT_CREDITS",
-        );
-        failure.narilabs = Some(NarilabsFailure::NoCredits);
-        delivered.provider_failures = vec![failure];
-        assert_eq!(
-            history_item(&delivered, 1).nari_failure,
-            Some(NarilabsFailure::NoCredits)
         );
     }
 

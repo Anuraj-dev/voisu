@@ -1,4 +1,4 @@
-//! Portable cloud pipeline: the Groq, Deepgram and Nari Labs transcript providers,
+//! Portable cloud pipeline: the Groq and Deepgram transcript providers,
 //! Groq reconciliation and Intent Reconstruction, the provider auth probes,
 //! the Developer Prompt Rendering and Minimal Grammar HTTP clients, the
 //! network-free local formatting render, and the bounded subprocess runner
@@ -15,10 +15,9 @@ use std::time::Duration;
 use voisu_core::{
     AudioChunk, BoundaryError, BoundaryFuture, BoundaryKind, CancelRegistry, CapturedAudio,
     Credential, IntentReconstructionAttempt, IntentReconstructionRequest, MergeResult,
-    NarilabsFailure, PreparedTranscriptDecision, Provider, ProviderAuthenticator,
-    ProviderKeyStatus, ProviderStream, ProviderWordConfidences, ReconciliationKind,
-    ReconciliationModel, SourceTranscript, TranscriptDecision, TranscriptDecisionPipeline,
-    TranscriptProvider, TranscriptValidator,
+    PreparedTranscriptDecision, Provider, ProviderAuthenticator, ProviderKeyStatus, ProviderStream,
+    ProviderWordConfidences, ReconciliationKind, ReconciliationModel, SourceTranscript,
+    TranscriptDecision, TranscriptDecisionPipeline, TranscriptProvider, TranscriptValidator,
 };
 
 use process::*;
@@ -31,15 +30,12 @@ pub mod process;
 mod cleanup;
 mod deepgram;
 mod groq;
-mod narilabs;
-mod prompt_echo;
 mod provider_http;
 mod reconcile;
 
 pub use cleanup::*;
 pub use deepgram::*;
 pub use groq::*;
-pub use narilabs::*;
 pub use provider_http::*;
 pub use reconcile::*;
 

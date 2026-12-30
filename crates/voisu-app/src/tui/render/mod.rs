@@ -468,76 +468,6 @@ mod tests {
         assert!(!joined(&lines).contains("Update available"));
     }
 
-    // --- Nari Labs: the key prompt, and Home's offer and failure line ---------------
-
-    fn app_with(settings: SettingsSnapshot) -> App {
-        let mut app = ready_app();
-        let _ = update(&mut app, Msg::Reply(Reply::Settings(settings)), at(0));
-        app
-    }
-
-    #[test]
-    fn the_nari_labs_key_prompt_says_where_to_get_one() {
-        let mut app = app_on('2');
-        select(&mut app, SettingsRow::NarilabsKey);
-        let _ = press(&mut app, KeyCode::Enter, 1);
-        let all = joined(&screen(&mut app, &UNICODE, (80, 24)));
-        assert!(all.contains(voisu_core::NARILABS_KEY_PROMPT), "{all}");
-    }
-
-    /// The Nari Labs offer and failure wrap to a narrow terminal instead of
-    /// cutting their copy or keys.
-    #[test]
-    fn home_notices_for_nari_labs_fit_every_size_and_keep_their_words() {
-        let words = |app: &mut App, look: &Look, size| {
-            let lines = screen(app, look, size);
-            for line in &lines {
-                assert!(text::width(line) <= usize::from(size.0), "{line}");
-            }
-            joined(&lines)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let failure = voisu_core::NarilabsFailure::Rejected;
-        for look in [UNICODE, NO_COLOR, ASCII] {
-            for size in [(120, 40), (80, 24), (60, 20)] {
-                let mut intro = app_with(SettingsSnapshot {
-                    nari_notice: true,
-                    ..settings()
-                });
-                let all = words(&mut intro, &look, size);
-                assert!(all.contains(voisu_core::NARILABS_OFFER), "{size:?}\n{all}");
-                if !look.ascii {
-                    assert!(
-                        all.contains(crate::nari_notice::HOME_KEYS),
-                        "{size:?}\n{all}"
-                    );
-                }
-
-                for (text, message) in [
-                    (Some("hello"), failure.fallback_message()),
-                    (None, failure.runtime_message()),
-                ] {
-                    let mut app = app_with(settings());
-                    let mut record = item(text, text.is_none().then_some("No Transcript."));
-                    record.nari_failure = Some(failure);
-                    record.recorded_at_ms += 1;
-                    let _ = update(
-                        &mut app,
-                        Msg::Reply(Reply::History(Ok(vec![record]))),
-                        at(0),
-                    );
-                    let all = words(&mut app, &look, size);
-                    assert!(all.contains(message), "{size:?}\n{all}");
-                    if !look.ascii {
-                        assert!(all.contains("↵ replace key"), "{size:?}\n{all}");
-                    }
-                }
-            }
-        }
-    }
-
     fn with_star_line() -> App {
         let mut app = ready_app();
         let _ = update(
@@ -643,10 +573,10 @@ mod tests {
         assert_eq!(lines[15], "   Groq key      Works");
         assert_eq!(lines[16], "   Deepgram key  Can't reach it");
         assert_eq!(lines[17], "   Deepgram      On");
-        assert_eq!(lines[18], "   Nari Labs key Not checked");
-        // Five sections and a two-value guide overfill 80x24, so the rest of
-        // Cloud and the Local and Voisu sections scroll into view as the
-        // selection moves down.
+        // Five sections and a two-value guide overfill 80x24, so the Local and
+        // Voisu sections scroll into view as the selection moves down. The
+        // Local heading would sit alone on the last line, so a blank takes it.
+        assert_eq!(lines[18], "");
         assert_eq!(lines[19], "   Where your speech becomes text.");
         assert_eq!(
             lines[20],
@@ -659,19 +589,19 @@ mod tests {
     fn a_scrolled_list_keeps_its_top_section_named() {
         let mut app = app_on('2');
         select(&mut app, SettingsRow::Star);
-        let lines = screen(&mut app, &UNICODE, (80, 25));
+        let lines = screen(&mut app, &UNICODE, (80, 24));
         // Writing scrolled off; its section's heading takes the top line.
         assert_eq!(lines[5], " Transcript");
         assert_eq!(lines[6], "   Layout        Auto");
-        assert_eq!(lines[17], " Voisu");
-        assert_eq!(lines[21], " ▌ Star on GitHub");
+        assert_eq!(lines[16], " Voisu");
+        assert_eq!(lines[20], " ▌ Star on GitHub");
     }
 
     #[test]
     fn a_scrolled_list_never_shows_a_heading_without_its_rows() {
         let mut app = app_on('2');
         select(&mut app, SettingsRow::StarPrompt);
-        let lines = screen(&mut app, &UNICODE, (90, 25));
+        let lines = screen(&mut app, &UNICODE, (90, 24));
         let list: Vec<&str> = lines[5..]
             .iter()
             .filter_map(|line| line.split_once('│').map(|(list, _)| list.trim_end()))
@@ -808,17 +738,16 @@ mod tests {
         assert_eq!(lines[17], beside("   Groq key      Works", ""));
         assert_eq!(lines[18], beside("   Deepgram key  Can't reach it", ""));
         assert_eq!(lines[19], beside("   Deepgram      On", ""));
-        assert_eq!(lines[20], beside("   Nari Labs key Not checked", ""));
-        assert_eq!(lines[22], beside(" Local", ""));
-        assert_eq!(lines[23], beside("   Local model   Auto", ""));
-        assert_eq!(lines[24], beside("   Local device  Auto", ""));
-        assert_eq!(lines[25], beside("   Local unload  Never", ""));
-        assert_eq!(lines[27], beside(" Voisu", ""));
-        assert_eq!(lines[28], beside("   Run setup", ""));
-        assert_eq!(lines[29], beside("   Update check  On", ""));
-        assert_eq!(lines[30], beside("   Star prompt   On", ""));
-        assert_eq!(lines[31], beside("   Star on GitHub", ""));
-        assert_eq!(lines[32], "", "nothing below the rows");
+        assert_eq!(lines[21], beside(" Local", ""));
+        assert_eq!(lines[22], beside("   Local model   Auto", ""));
+        assert_eq!(lines[23], beside("   Local device  Auto", ""));
+        assert_eq!(lines[24], beside("   Local unload  Never", ""));
+        assert_eq!(lines[26], beside(" Voisu", ""));
+        assert_eq!(lines[27], beside("   Run setup", ""));
+        assert_eq!(lines[28], beside("   Update check  On", ""));
+        assert_eq!(lines[29], beside("   Star prompt   On", ""));
+        assert_eq!(lines[30], beside("   Star on GitHub", ""));
+        assert_eq!(lines[31], "", "nothing below the rows");
 
         // Picking happens in the panel, the same lines gaining the highlight.
         let _ = press(&mut app, KeyCode::Enter, 0);
@@ -947,10 +876,10 @@ mod tests {
             app.settings_selected = index;
             let row = app.selected_setting();
 
-            // At 80x35 every section and row shows above a guide of up to two
+            // At 80x32 every section and row shows above a guide of up to two
             // values; a taller guide (Layout, Local unload) scrolls the rows to
             // keep the selected one in view.
-            let tall = joined(&screen(&mut app, &UNICODE, (80, 35)));
+            let tall = joined(&screen(&mut app, &UNICODE, (80, 32)));
             if row.choices().len() <= 2 {
                 for other in SettingsRow::ALL {
                     assert!(

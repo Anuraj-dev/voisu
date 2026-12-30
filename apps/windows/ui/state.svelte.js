@@ -9,14 +9,6 @@ export const ui = $state({
   app: {
     groqSaved: false,
     deepgramSaved: false,
-    narilabsSaved: false,
-    // What a Nari Labs key buys, and the one-time Home notice offering it
-    // (null once answered or saved). Both worded by the backend.
-    nariBenefit: '',
-    nariOffer: null,
-    // What the last Cloud Recording lost at Nari Labs, or null.
-    nariFailure: null,
-    nariFailureMessages: [],
     autostart: false,
     version: '',
     autoPaste: true,
@@ -76,9 +68,6 @@ export const ui = $state({
   wordsDraft: '',
   // The sidebar page: home | dictation | words | keys | general | whats-new
   page: 'home',
-  // "Add key" was pressed on Home or What's new: API keys opens this
-  // provider's field once, then clears it.
-  addKey: null,
   // Setup was left for Local mode (Windows), which needs no keys. Until
   // Local is chosen, this launch shows the pages anyway.
   skipSetup: false,
@@ -143,17 +132,7 @@ export async function installUpdate() {
 // The pending update's notes for this platform, or [] when it has none.
 export const pendingNotes = () => itemsFor(ui.app.updateNotes, ui.app.platform);
 
-// The saved keys can dictate with Cloud.
-export const keysReady = () => ui.app.narilabsSaved || (ui.app.groqSaved && ui.app.deepgramSaved);
-
-// Adding a Nari Labs key would change what dictation uses.
-export const offerNariKey = () => !ui.app.narilabsSaved && ui.app.mode !== 'local';
-
-// Opens API keys with the Nari Labs field ready to paste into.
-export function addNariKey() {
-  ui.addKey = 'narilabs';
-  ui.page = 'keys';
-}
+export const keysReady = () => ui.app.groqSaved && ui.app.deepgramSaved;
 
 // Local mode dictates without the Cloud keys, so it skips Setup too.
 export const dictationReady = () => keysReady() || ui.app.mode === 'local';
