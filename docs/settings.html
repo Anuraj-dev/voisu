@@ -97,8 +97,8 @@
     <tr><td data-label="Page">Dictation</td><td data-label="Setting">Paste automatically</td><td data-label="What it does">On by default. Turn it off and Voisu only puts the Transcript on your clipboard; you paste it yourself.</td></tr>
     <tr><td data-label="Page">Dictation</td><td data-label="Setting">Informal tone</td><td data-label="What it does">Off by default. On swaps phrases for chat abbreviations like btw and drops the final full stop. Sentence starts and “I” keep their capitals.</td></tr>
     <tr><td data-label="Page">Dictation</td><td data-label="Setting">Overlay position</td><td data-label="What it does">Where the overlay pill sits, bottom centre by default. <strong>Move overlay</strong> lets you drag the pill anywhere; click ✓ on it or press <kbd>Enter</kbd> to save, ✗ or <kbd>Esc</kbd> to cancel. <strong>Reset position</strong> puts it back.</td></tr>
-    <tr><td data-label="Page">Words</td><td data-label="Setting">Boost words</td><td data-label="What it does">Names and terms Voisu should favour, one per line. Blanks and duplicates are dropped. They're sent to your speech providers with each Cloud Recording.</td></tr>
-    <tr><td data-label="Page">API keys</td><td data-label="Setting">Groq, Deepgram, Nari Labs (optional)</td><td data-label="What it does">Shows whether each key is saved. <strong>Replace</strong> pastes a new one, checked with the provider before it's saved. Saved keys are never shown. With a Nari Labs key, Cloud <a href="providers.html#nari-labs">makes fewer mistakes</a>.</td></tr>
+    <tr><td data-label="Page">Words</td><td data-label="Setting">Boost words</td><td data-label="What it does">Names and terms Voisu should favour, one per line. Blanks and duplicates are dropped. They're sent to Deepgram and Groq with each Recording.</td></tr>
+    <tr><td data-label="Page">API keys</td><td data-label="Setting">Groq, Deepgram</td><td data-label="What it does">Shows whether each key is saved. <strong>Replace</strong> pastes a new one, checked with the provider before it's saved. Saved keys are never shown.</td></tr>
     <tr><td data-label="Page">General</td><td data-label="Setting">Start at login</td><td data-label="What it does">Starts Voisu when you sign in. Turned on after your first successful setup.</td></tr>
     <tr><td data-label="Page">General</td><td data-label="Setting">Star prompt</td><td data-label="What it does">After steady use, Voisu may ask for a GitHub star. Turn this off and it never asks. <strong>Star on GitHub</strong> is always there.</td></tr>
     <tr><td data-label="Page">What's new</td><td data-label="Setting">Releases</td><td data-label="What it does">Lists what changed in every release, and what a downloaded update brings before you restart. After an update, Voisu shows what changed once.</td></tr>
@@ -139,8 +139,8 @@
     <tr><td data-label="Row">Writing</td><td data-label="Choices">Clean or Exact</td><td data-label="Command"><code>voisu writing</code></td></tr>
     <tr><td data-label="Row">Layout</td><td data-label="Choices">Plain, Auto or Sections</td><td data-label="Command"><code>voisu layout</code></td></tr>
     <tr><td data-label="Row">Tone</td><td data-label="Choices">Formal, or Informal (btw, no final full stop)</td><td data-label="Command"><code>voisu tone</code></td></tr>
-    <tr><td data-label="Row">Deepgram</td><td data-label="Choices">On or off. Off uses Nari Labs or Groq alone</td><td data-label="Command"><code>voisu deepgram</code></td></tr>
-    <tr><td data-label="Row">Groq key, Deepgram key, Nari Labs key (optional)</td><td data-label="Choices"><kbd>Enter</kbd> enters a new key, checked before it's saved</td><td data-label="Command"><code>voisu key set</code></td></tr>
+    <tr><td data-label="Row">Deepgram</td><td data-label="Choices">On or off. Off uses Groq alone</td><td data-label="Command"><code>voisu deepgram</code></td></tr>
+    <tr><td data-label="Row">Groq key, Deepgram key</td><td data-label="Choices"><kbd>Enter</kbd> enters a new key, checked before it's saved</td><td data-label="Command"><code>voisu key set</code></td></tr>
     <tr><td data-label="Row">Trigger Key</td><td data-label="Choices">Shown only; your desktop sets it</td><td data-label="Command"><code>voisu shortcut</code></td></tr>
     <tr><td data-label="Row">Local unload</td><td data-label="Choices">Never (default), After 30 min, After 1 hour</td><td data-label="Command"><code>voisu local-unload</code></td></tr>
     <tr><td data-label="Row">Local device</td><td data-label="Choices">Auto, GPU or CPU</td><td data-label="Command"><code>voisu local-device</code></td></tr>
@@ -187,7 +187,7 @@
     <tr><td data-label="Command"><code>voisu update-check [on|off]</code></td><td data-label="What it does">Turns the daily update check on or off.</td></tr>
     <tr><td data-label="Command"><code>voisu star</code> / <code>star-prompt [on|off]</code></td><td data-label="What it does">Opens Voisu's GitHub page to star it, or turns the star request on or off.</td></tr>
     <tr><td data-label="Command"><code>voisu dictionary add &lt;term&gt;</code></td><td data-label="What it does">Adds a name or term to your personal dictionary. <code>remove</code> and <code>list</code> manage it.</td></tr>
-    <tr><td data-label="Command"><code>voisu key set &lt;groq|deepgram|narilabs&gt;</code></td><td data-label="What it does">Saves a provider key, read from standard input. <code>key check</code> checks it.</td></tr>
+    <tr><td data-label="Command"><code>voisu key set &lt;groq|deepgram&gt;</code></td><td data-label="What it does">Saves a provider key, read from standard input. <code>key check</code> checks it.</td></tr>
   </tbody>
 </table>
 </div>

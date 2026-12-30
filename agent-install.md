@@ -200,7 +200,6 @@ Tell the user:
 
 - **Gestures:** on Windows, hold Ctrl+Win to dictate and double-tap for hands-free. On a Mac, the same with Control+Option. On Linux, press the Trigger Key to start and press it again to stop. Esc cancels on Windows and Mac.
 - **Keys:** they can be changed later with `voisu key set groq` / `voisu key set deepgram` on Linux (these read the key from standard input), or in the settings window on Windows and Mac.
-- **Optional Nari Labs key:** with one saved, Cloud makes fewer mistakes, and it comes with $20 of free credit, enough for about 330 hours of dictation. The user gets it from https://app.narilabs.com/keys and adds it themselves: `voisu` → Settings → Nari Labs key on Linux, or **Settings → API keys** on Windows and Mac.
 - **Updates:** Windows and Mac update themselves. On Linux, Voisu updates through the package manager.
 - **Local transcription (Linux only for now):** to keep speech on the computer, the user picks Engine → Local in `voisu` (or you run `voisu engine local` once the model is installed). Setup asks before downloading the model; don't download it for them without asking.
 - **Overlay position:** the pill can be moved. On Windows and Mac, Settings → Dictation → Move overlay. On Linux (KDE Plasma or Hyprland), `voisu overlay-position move` or `reset`.
