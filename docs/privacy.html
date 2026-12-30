@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privacy | Voisu docs</title>
-<meta name="description" content="What Voisu sends to Groq, Deepgram and Nari Labs, what stays on your computer, and how to clear it.">
+<meta name="description" content="What Voisu sends to Deepgram and Groq, what stays on your computer, and how to clear it.">
 <link rel="canonical" href="https://anuraj-dev.github.io/voisu/docs/privacy.html">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#17191d">
@@ -15,7 +15,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Voisu">
 <meta property="og:title" content="Privacy | Voisu docs">
-<meta property="og:description" content="What Voisu sends to Groq, Deepgram and Nari Labs, what stays on your computer, and how to clear it.">
+<meta property="og:description" content="What Voisu sends to Deepgram and Groq, what stays on your computer, and how to clear it.">
 <meta property="og:url" content="https://anuraj-dev.github.io/voisu/docs/privacy.html">
 <meta property="og:image" content="https://anuraj-dev.github.io/voisu/assets/og.png">
 <meta property="og:image:width" content="1200">
@@ -83,15 +83,15 @@
   <thead><tr><th>Sent to</th><th>What</th><th>When</th></tr></thead>
   <tbody>
     <tr><td data-label="Sent to">Deepgram</td><td data-label="What">Your audio, streamed</td><td data-label="When">While a Recording runs, unless you've turned Deepgram off (Linux)</td></tr>
-    <tr><td data-label="Sent to">Groq</td><td data-label="What">Your audio, then the Source Transcript text for reconciliation and formatting. With a Nari Labs key saved, only the text</td><td data-label="When">When you stop a Recording</td></tr>
-    <tr><td data-label="Sent to">Nari Labs</td><td data-label="What">Your audio, streamed</td><td data-label="When">While a Recording runs, only if you've saved a Nari Labs key</td></tr>
+    <tr><td data-label="Sent to">Groq</td><td data-label="What">Your audio, then the Source Transcript text for reconciliation and formatting</td><td data-label="When">When you stop a Recording</td></tr>
     <tr><td data-label="Sent to">GitHub</td><td data-label="What">An update check (Windows and Mac)</td><td data-label="When">At start and every 6 hours</td></tr>
     <tr><td data-label="Sent to">GitHub</td><td data-label="What">A small version file, with no identifier, settings or usage (Linux)</td><td data-label="When">Once a day, unless you turn off <code>voisu update-check</code></td></tr>
     <tr><td data-label="Sent to">Hugging Face</td><td data-label="What">A download request for the Local model (Linux)</td><td data-label="When">Only when you agree to install one</td></tr>
   </tbody>
 </table>
 </div>
-<p>Nothing is sent before you start a Recording. If you cancel one, streaming stops and nothing is delivered. What the providers do with your requests is governed by their own terms and privacy policies, on <a href="https://groq.com">groq.com</a>, <a href="https://deepgram.com">deepgram.com</a> and <a href="https://narilabs.com">narilabs.com</a>. Your boost words or dictionary go with each Cloud Recording, so names come out right.</p>
+<p>Nothing is sent before you start a Recording. If you cancel one, streaming stops and nothing is delivered. What the providers do with your requests is governed by their own terms and privacy policies, on <a href="https://groq.com">groq.com</a> and <a href="https://deepgram.com">deepgram.com</a>. Your boost words or dictionary go with each Cloud Recording, so names come out right.</p>
+<p>Voisu 1.7.0 to 1.9.0 could also send your audio to Nari Labs, if you saved a Nari Labs key. Nari Labs ends its speech service on January 1, 2027, and Voisu no longer uses it from 1.9.1.</p>
 <p>With <strong>Local</strong> transcription on Linux, the model runs on your computer and your audio doesn't leave it. See <a href="providers.html#local">Local transcription</a>.</p>
 
 <h2 id="stays">What stays on your computer</h2>
