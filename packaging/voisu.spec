@@ -1,5 +1,5 @@
 Name:           voisu
-Version:        1.8.2
+Version:        1.9.0
 %{!?voisu_commit:%global voisu_commit unknown}
 # Release is computed by the build scripts and baked in as %%global voisu_release
 # (see packaging/rpm-lib.sh for the unified policy). ONE spec, all channels:
@@ -206,6 +206,12 @@ install -D -m 0644 packaging/icons/voisu.svg %{buildroot}%{_datadir}/icons/hicol
 %{_userunitdir}/voisu-overlay.service
 
 %changelog
+* Wed Dec 30 2026 Voisu maintainers <voisu@example.invalid> - 1.9.0-1
+- feat(cloud): run Cloud on Nari Labs and Deepgram, and remove Instant (#387)
+- test: remove tests that only check themselves (#385)
+- ci: cut repeated CI work, check the desktop app and block releases when CI fails (#381)
+- test(app): wait for the fake recorder instead of 50 ms (#384)
+
 * Tue Dec 22 2026 Voisu maintainers <voisu@example.invalid> - 1.8.2-1
 - fix(core): stop dictation from inventing names you never said (#369)
 - test: catch broken repo rules in CI instead of by eye (#383)
