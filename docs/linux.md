@@ -88,7 +88,7 @@ On the Settings tab, rows sit under section headings in the order below. `↑` `
 | | Tone | How casual your words read | Formal, Informal (btw, no final full stop) | `voisu tone formal\|informal` |
 | Cloud | Groq key, Deepgram key | `↵` enters a new key, checked before it is saved | | `voisu key set groq\|deepgram` |
 | | Deepgram | Uses Deepgram alongside Nari Labs or Groq, for technical words. Off uses that one alone | On, Off | `voisu deepgram on\|off` |
-| | Nari Labs key | `↵` enters a new key, checked before it is saved. With it, Cloud runs on Nari Labs + Deepgram and makes fewer mistakes; Groq only settles their disagreements. $0.06 per audio hour. Without it, Cloud runs on Groq + Deepgram | | `voisu key set narilabs` |
+| | Nari Labs key | `↵` enters a new key, checked before it is saved. With it, Cloud runs on Nari Labs + Deepgram and makes fewer mistakes; Groq then gets only the text, to settle disagreements and tidy up. $0.06 per audio hour. Without it, Cloud runs on Groq + Deepgram | | `voisu key set narilabs` |
 | Local | Local model | Which Local model runs | Auto, Accurate, Fast | `voisu local-model auto\|accurate\|fast` |
 | | Local device | Where the Local model runs | Auto, GPU, CPU | `voisu local-device auto\|gpu\|cpu` |
 | | Local unload | When an idle Local model frees its memory | Never, After 30 min, After 1 hour | `voisu local-unload off\|SECONDS` |

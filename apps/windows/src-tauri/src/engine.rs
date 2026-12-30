@@ -295,7 +295,7 @@ pub fn start(app: &AppHandle, ended: EndedSink) -> UnboundedSender<Action> {
         },
         microphone,
         ended,
-        route: Mutex::new(CloudRoute::default()),
+        route: Mutex::new(None),
     };
     tauri::async_runtime::spawn(engine.run(rx));
     tx
@@ -306,9 +306,9 @@ struct Engine {
     host: WindowsCloudHost,
     microphone: CpalCapture,
     ended: EndedSink,
-    /// The Cloud route of the Recording under way. One Recording at a time:
-    /// set as its keys load, read until it settles.
-    route: Mutex<CloudRoute>,
+    /// The Cloud route of the Recording under way, `None` on Local. One
+    /// Recording at a time: set as its keys load, read until it settles.
+    route: Mutex<Option<CloudRoute>>,
 }
 
 /// How the capture phase of a Recording ended.
@@ -403,6 +403,7 @@ impl Engine {
         let mut providers_started = None;
         let mut trigger = StartupTrigger::new(id, actions, &self.ended);
         let settings = self.settings();
+        *self.route.lock().unwrap() = None;
         let route = match settings.mode.effective() {
             // Starts the worker unless it is loaded for this tier already.
             Mode::Local => match local::admit(&self.app) {
@@ -453,7 +454,7 @@ impl Engine {
                 let backend = match route {
                     Route::Cloud(keys) => {
                         local::note_cloud_fallback(&self.app);
-                        *self.route.lock().unwrap() = keys.route;
+                        *self.route.lock().unwrap() = Some(keys.route);
                         let streams = self.start_providers(id, &vocabulary, keys)?;
                         Backend::Cloud(ProviderCoordinator::start(
                             PROVIDER_DEADLINE,
@@ -569,6 +570,16 @@ impl Engine {
         };
         match self.decide(providers, audio, vocabulary).await {
             Ok(text) => {
+                // Deepgram made up for a Nari Labs failure.
+                if self.route.lock().unwrap().is_some()
+                    && let Some(failure) = nari_failure(&self.app)
+                {
+                    let delivered = NariFailure {
+                        delivered: true,
+                        ..failure
+                    };
+                    set_nari_failure(&self.app, Some(delivered));
+                }
                 let text = apply_tone(&text, tone);
                 tracing::info!(id, chars = text.chars().count(), "Transcript ready");
                 // Stored first: "Last transcript" + Copy is the fallback
@@ -788,7 +799,7 @@ impl Engine {
                 return self.decide_local(recording, audio, &vocabulary).await;
             }
         };
-        let route = *self.route.lock().unwrap();
+        let route = self.route.lock().unwrap().unwrap_or_default();
         if route.partner() == Provider::Narilabs && !local::has_speech(audio.pcm_s16le_mono_16khz())
         {
             if let Err(error) = providers.abort().await {
@@ -813,7 +824,7 @@ impl Engine {
             &self.app,
             lost.map(|reason| NariFailure {
                 reason,
-                delivered: true,
+                delivered: false,
             }),
         );
         let mut validator: Box<dyn TranscriptValidator> = if route.is_single() {
@@ -894,7 +905,7 @@ impl Engine {
         // Diagnostics never carry Transcript text or key material.
         tracing::warn!(id, kind = ?error.kind(), diagnostic = error.diagnostic(), "Recording failed");
         let route = *self.route.lock().unwrap();
-        if let Some(reason) = nari_failure_of(route, error) {
+        if let Some(reason) = route.and_then(|route| nari_failure_of(route, error)) {
             tracing::info!(id, ?reason, "Recording lost at Nari Labs");
             let failure = NariFailure {
                 reason,

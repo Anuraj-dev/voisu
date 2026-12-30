@@ -6,9 +6,9 @@
 
 use crate::local_model::TierEntry as _;
 use voisu_core::{
-    DaemonReadiness, KeyDiagnosis, KeyLocation, PasteActionState, PasteBackend, Provider,
-    ProviderKeyStatus, ReadinessStatus, SecretStore, SessionKind, provider_free_tier_hint,
-    resolve_session,
+    CloudRoute, DaemonReadiness, KeyDiagnosis, KeyLocation, PasteActionState, PasteBackend,
+    Provider, ProviderKeyStatus, ReadinessStatus, SecretStore, SessionKind,
+    provider_free_tier_hint, resolve_session,
 };
 
 use crate::config::StoredDelivery;
@@ -630,10 +630,11 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
     let deepgram_enabled = crate::config::deepgram_enabled();
     let route = crate::cloud_route::from_saved_keys(&mut SecretToolStore, deepgram_enabled);
     let mut rows = vec![cloud_route_row(route)];
-    let mut providers = vec![Provider::Deepgram, Provider::Groq];
-    if route.partner() == Provider::Narilabs {
-        providers.insert(0, Provider::Narilabs);
-    }
+    let providers = match route {
+        CloudRoute::GroqDeepgram => vec![Provider::Deepgram, Provider::Groq],
+        CloudRoute::NariDeepgram => vec![Provider::Narilabs, Provider::Deepgram, Provider::Groq],
+        CloudRoute::NariAlone => vec![Provider::Narilabs],
+    };
     for provider in providers {
         let label = format!("{} key", provider.cli_label());
         let store_key = "run `voisu setup`";
@@ -684,6 +685,14 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
                     _ => {}
                 }
                 row.detail = detail;
+                // Beside Nari Labs, Groq only settles disagreements: without
+                // it Voisu still dictates.
+                if provider == Provider::Groq
+                    && route == CloudRoute::NariDeepgram
+                    && row.status == ReadinessStatus::Fail
+                {
+                    row.status = ReadinessStatus::Warn;
+                }
                 row
             }
             // A present env override always wins at runtime, so a malformed one
@@ -739,7 +748,7 @@ fn provider_key_rows(runtime: &tokio::runtime::Runtime) -> Vec<DoctorRow> {
 }
 
 /// Who transcribes the next Cloud Recording.
-fn cloud_route_row(route: voisu_core::CloudRoute) -> DoctorRow {
+fn cloud_route_row(route: CloudRoute) -> DoctorRow {
     let row = DoctorRow::new("Cloud", ReadinessStatus::Pass, route.label()).value(route.label());
     if route.partner() == Provider::Narilabs {
         return row;

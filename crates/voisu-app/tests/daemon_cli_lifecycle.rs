@@ -13909,6 +13909,36 @@ fn doctor_names_who_transcribes_and_checks_the_nari_labs_key_once_saved() {
         )),
         "{with_nari}"
     );
+
+    // Groq only helps out beside Nari Labs, so its refused key is a warning.
+    let mut refused_groq = keys.to_vec();
+    refused_groq.retain(|(name, _)| *name != "VOISU_TEST_AUTH_GROQ");
+    refused_groq.extend([
+        ("VOISU_TEST_AUTH_GROQ", "denied"),
+        ("VOISU_TEST_STORED_NARILABS_CREDENTIAL", "nari-key"),
+        ("VOISU_TEST_AUTH_NARILABS", "authorized"),
+    ]);
+    let refused_groq = doctor(&refused_groq);
+    assert!(
+        refused_groq.contains(&doctor_line("Groq key", "invalid", "WARN")),
+        "{refused_groq}"
+    );
+
+    // Nari Labs alone needs neither of the others, so neither is checked.
+    let alone = doctor(&[
+        ("VOISU_TEST_STORED_GROQ_CREDENTIAL", "groq-key"),
+        ("VOISU_TEST_AUTH_GROQ", "denied"),
+        ("VOISU_TEST_STORED_NARILABS_CREDENTIAL", "nari-key"),
+        ("VOISU_TEST_AUTH_NARILABS", "authorized"),
+    ]);
+    assert!(
+        alone.ends_with(&format!(
+            "{}{}",
+            doctor_line("Cloud", "Nari Labs", "PASS"),
+            doctor_line("Nari Labs key", "valid", "PASS"),
+        )),
+        "{alone}"
+    );
 }
 
 /// The retired command says what replaced it instead of failing as unknown.
@@ -13994,9 +14024,8 @@ fn a_saved_nari_labs_key_takes_groqs_place_at_the_next_recording() {
             ("XDG_CONFIG_HOME", &config_home),
             ("VOISU_DEEPGRAM_API_KEY", "deepgram-controlled-secret"),
             ("VOISU_GROQ_API_KEY", "controlled-secret"),
-            // Saved keys live in the private file, reread for every Recording.
+            // Saved keys live in the private file.
             ("VOISU_TEST_SECRET_STORE", "unavailable"),
-            ("VOISU_TEST_CREDENTIAL_CACHE_TTL_MS", "0"),
             ("VOISU_DEEPGRAM_TRANSCRIPTION_URL", &deepgram_endpoint),
             ("VOISU_GROQ_TRANSCRIPTION_URL", &groq_endpoint),
             ("VOISU_NARILABS_TRANSCRIPTION_URL", &narilabs_url),
@@ -14038,14 +14067,9 @@ fn a_saved_nari_labs_key_takes_groqs_place_at_the_next_recording() {
         fs::Permissions::from_mode(0o600),
     )
     .unwrap();
-    // The Groq server is gone, so a call to it would show as a failure.
     let after = record();
     wait_for_marker(commands.path(), "narilabs.closed");
-    let heard = providers(&after);
-    assert!(
-        heard.contains(&"narilabs".to_owned()) && !heard.contains(&"groq".to_owned()),
-        "{after}"
-    );
+    assert_eq!(providers(&after), ["deepgram", "narilabs"], "{after}");
     assert_eq!(
         after["history"][0]["final_transcript"], "The account is ready.",
         "{after}"

@@ -702,6 +702,7 @@ async fn actor_loop(
                         asr_mode::CaptureKind::Replay,
                         state_label(&state),
                         active_asr_mode(&state),
+                        deepgram_setting,
                     );
                     state = ActorState::Admitting {
                         token,
@@ -736,6 +737,7 @@ async fn actor_loop(
                         asr_mode::CaptureKind::Start,
                         state_label(&state),
                         active_asr_mode(&state),
+                        deepgram_setting,
                     );
                     state = ActorState::Admitting {
                         token,
@@ -847,7 +849,7 @@ async fn actor_loop(
                 // on. A new route swaps the validator and drops adapters built
                 // for the other one; production adapters are rebuilt per
                 // Recording.
-                if admitted_mode == AsrMode::Cloud && adopt_cloud_route(deepgram_setting) {
+                if admitted_mode == AsrMode::Cloud && adopt_cloud_route() {
                     deepgram_enabled = deepgram_setting && !cloud_route().is_single();
                     configured_providers = vec![Provider::Deepgram, cloud_route().partner()];
                     validator = Some(build_validator(controlled, &reaper));
@@ -1859,8 +1861,12 @@ fn enqueue_capture_admission(
     kind: asr_mode::CaptureKind,
     daemon_state: DaemonState,
     active: Option<AsrMode>,
+    deepgram_setting: bool,
 ) {
     queue.admit(kind, daemon_state, active, move |result| {
+        if matches!(result, Ok(AsrMode::Cloud)) {
+            refresh_saved_route(deepgram_setting);
+        }
         let _ = actor.blocking_send(ActorMessage::CaptureAdmitted { token, result });
     });
 }
@@ -2237,36 +2243,44 @@ fn build_deepgram_provider(
     }
 }
 
-/// The route of the current (or last) Cloud Recording, and when the saved keys
-/// were last read for it. The actor sets it when it admits a Cloud Recording
-/// or replay. Admission happens only from Idle, so at most one Recording is in
-/// flight and every reader during it, including the filesystem-free rebuild
-/// tails, sees the route it started with.
-static CLOUD_ROUTE: std::sync::Mutex<(CloudRoute, Option<Instant>)> =
-    std::sync::Mutex::new((CloudRoute::GroqDeepgram, None));
+/// The route of the current (or last) Cloud Recording. The actor sets it when
+/// it admits a Cloud Recording or replay. Admission happens only from Idle, so
+/// at most one Recording is in flight and every reader during it, including
+/// the filesystem-free rebuild tails, sees the route it started with.
+static CLOUD_ROUTE: std::sync::Mutex<CloudRoute> = std::sync::Mutex::new(CloudRoute::GroqDeepgram);
+
+/// The route the saved keys gave when last read, for the next Cloud Recording.
+static SAVED_ROUTE: std::sync::Mutex<CloudRoute> = std::sync::Mutex::new(CloudRoute::GroqDeepgram);
+
+/// How long a Recording waits for the saved keys. A working keyring answers in
+/// about 10 ms. One that is locked or missing can take seconds; the Recording
+/// then starts on the last known route and the answer serves the next one.
+const ROUTE_READ_WAIT: Duration = Duration::from_millis(250);
 
 fn cloud_route() -> CloudRoute {
-    CLOUD_ROUTE.lock().unwrap_or_else(|p| p.into_inner()).0
+    *CLOUD_ROUTE.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Rereads the saved keys once per credential cache lifetime, so an absent
-/// Nari Labs key does not cost every Recording a keyring lookup. Returns
-/// whether the route changed.
-fn adopt_cloud_route(deepgram_setting: bool) -> bool {
+/// Rereads the saved keys, so a key added or removed applies from the next
+/// Recording. Blocks, so it runs on the admission queue, never on the actor.
+fn refresh_saved_route(deepgram_setting: bool) {
+    let (done, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let saved = voisu_app::cloud_route::from_saved_keys(
+            &mut voisu_app::system::SecretToolStore,
+            deepgram_setting,
+        );
+        *SAVED_ROUTE.lock().unwrap_or_else(|p| p.into_inner()) = saved;
+        let _ = done.send(());
+    });
+    let _ = read.recv_timeout(ROUTE_READ_WAIT);
+}
+
+/// Makes the saved keys' route this Recording's. Returns whether it changed.
+fn adopt_cloud_route() -> bool {
+    let saved = *SAVED_ROUTE.lock().unwrap_or_else(|p| p.into_inner());
     let mut route = CLOUD_ROUTE.lock().unwrap_or_else(|p| p.into_inner());
-    if route
-        .1
-        .is_some_and(|read| read.elapsed() < voisu_app::system::credential_cache_ttl())
-    {
-        return false;
-    }
-    let saved = voisu_app::cloud_route::from_saved_keys(
-        &mut voisu_app::system::SecretToolStore,
-        deepgram_setting,
-    );
-    let changed = saved != route.0;
-    *route = (saved, Some(Instant::now()));
-    changed
+    std::mem::replace(&mut *route, saved) != saved
 }
 
 /// The Local speech check (Silero VAD) on a Cloud Recording. Groq and
