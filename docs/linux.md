@@ -235,6 +235,7 @@ Without `-o` the transcript goes to the terminal. An existing output file is nev
 - **Engine.** It uses the Engine you have selected and says which one before it starts. Cloud sends the file's audio to Groq and Deepgram and counts towards the same limits as your dictation. Local keeps it on your computer.
 - **Dictation keeps working.** Your Recordings go first, and the file waits for them. With a Local model, a Recording you stop while a part is being transcribed waits for that part, at most 30 seconds of audio.
 - **The text is as spoken.** The audio is cut at pauses, and each part gets its time range as a heading. Your Dictionary applies. Writing, Layout and Tone do not.
+- **Damaged files.** If ffmpeg skips damaged audio, Voisu warns you that some may be missing. If the file can't be read to the end, the transcript says where it stopped.
 - **If a part fails,** the transcript marks it and the command exits with code 4. Run it again with a new output file, and only the missing parts are transcribed. Until a file is complete, its finished parts stay in `~/.local/state/voisu/file-pieces`, readable only by you. Parts older than 7 days are deleted the next time you run `voisu file`.
 
 ## Ubuntu GNOME troubleshooting

@@ -1939,9 +1939,10 @@ impl Drop for UnstartedAdmission {
         if let Ok(mut gate) = gate().lock()
             // Only an admission no Recording or inference has taken over; a
             // begun Recording keeps its worker until it completes or abandons.
+            // A file piece's inference is not this admission's.
             && gate.admitted_generation.is_some()
             && gate.admitted_recording.is_none()
-            && !gate.inference_checked_out
+            && (!gate.inference_checked_out || gate.file_piece)
         {
             gate.release_admission();
         }
@@ -2195,6 +2196,7 @@ impl FilePiece {
 
 impl Drop for FilePiece {
     fn drop(&mut self) {
+        let mut reload = None;
         if let Ok(mut gate) = gate().lock() {
             gate.file_piece = false;
             if let Some(session) = self.session.take() {
@@ -2203,9 +2205,20 @@ impl Drop for FilePiece {
             }
             if gate.admitted_generation.is_none() {
                 gate.release_admission();
+            } else if gate.lifecycle.state() != WorkerState::Ready
+                && !gate.loading_in_background
+                && let Some(receipt) = gate.receipt.clone()
+                && gate.begin_reload(&receipt)
+            {
+                // The piece lost the worker a Recording joined: reload it, as
+                // after an idle unload, so that Recording's Stop still works.
+                reload = gate.pending_load.take();
             }
         }
         load_finished().notify_all();
+        if let Some(load) = reload {
+            spawn_background_load(load);
+        }
     }
 }
 
@@ -3128,19 +3141,61 @@ mod tests {
         );
     }
 
+    /// An admitted piece that holds the worker, as during its inference.
+    fn running_piece() -> FilePiece {
+        let mut piece = FilePiece::begin();
+        let mut held = gate().lock().unwrap();
+        let receipt = held.receipt.clone().unwrap();
+        piece.session = Some(check_out(&mut held, receipt, DeliveryCoordinator::new()));
+        piece
+    }
+
+    #[test]
+    fn a_start_cancelled_during_a_file_piece_does_not_block_the_next_one() {
+        let _session = test_session();
+        inject_ready(fixture_receipt(), "hello");
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+        let piece = running_piece();
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+        drop(UnstartedAdmission::claim(true));
+        drop(piece);
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+    }
+
+    #[test]
+    fn a_recording_survives_a_file_piece_that_loses_the_worker() {
+        let _session = test_session();
+        inject_ready(fixture_receipt(), "hello");
+        {
+            let mut held = gate().lock().unwrap();
+            held.lifecycle.child_mut().unwrap().crash = true;
+            held.test_next_worker = Some(reloaded_worker());
+        }
+        let release = hold_the_load();
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+        let mut piece = running_piece();
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+        begin_live("during");
+        let session = piece.session.as_mut().unwrap();
+        infer_unlocked(session, "piece", "piece-asr", vec![1, 0, 2, 0], &[]).unwrap_err();
+        drop(piece);
+        release.send(()).unwrap();
+
+        let completion =
+            complete_recording("during", vec![1, 0, 2, 0], &[], LITERAL, false, false).unwrap();
+        assert_eq!(
+            completion.decision,
+            TerminalDecision::Transcript("reloaded".to_owned())
+        );
+        join_background_loads_for_tests();
+    }
+
     #[test]
     fn a_recording_starts_during_a_file_piece_and_its_stop_waits_for_it() {
         let _session = test_session();
         inject_ready(fixture_receipt(), "hello");
         assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
-        let piece = FilePiece::begin();
-        // Hold the worker as a running piece does.
-        let mut piece = piece;
-        {
-            let mut held = gate().lock().unwrap();
-            let receipt = held.receipt.clone().unwrap();
-            piece.session = Some(check_out(&mut held, receipt, DeliveryCoordinator::new()));
-        }
+        let piece = running_piece();
 
         assert!(gate().lock().unwrap().refresh().admits_capture());
         assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
@@ -3150,6 +3205,7 @@ mod tests {
             complete_recording("during", vec![1, 0, 2, 0], &[], LITERAL, false, false)
         });
         while LOAD_WAITS.load(Ordering::SeqCst) == waits {
+            assert!(!stop.is_finished(), "Stop did not wait for the piece");
             std::thread::yield_now();
         }
         drop(piece);

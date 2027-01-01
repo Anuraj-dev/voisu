@@ -92,11 +92,18 @@ pub fn run(input: &Path, output: Option<&Path>) -> Result<u8, FileError> {
             );
         },
     )?;
-    let decode_error = decoder.finish();
+    let (decode_error, damage) = match decoder.finish() {
+        Decoded::Whole => (None, None),
+        Decoded::Damaged(message) => (None, Some(message)),
+        Decoded::Stopped(message) => (Some(message), None),
+    };
     if transcript.sections.is_empty() {
-        return Err(failed(decode_error.unwrap_or_else(|| {
+        return Err(failed(decode_error.or(damage).unwrap_or_else(|| {
             format!("There's no audio in {}", input.display())
         })));
+    }
+    if let Some(damage) = damage {
+        eprintln!("Some audio may be missing: {damage}");
     }
 
     let failures: Vec<_> = transcript
@@ -117,7 +124,10 @@ pub fn run(input: &Path, output: Option<&Path>) -> Result<u8, FileError> {
         }));
     }
 
-    let markdown = transcript.to_markdown(input);
+    let mut markdown = transcript.to_markdown(input);
+    if decode_error.is_some() {
+        markdown.push_str("\n*The file could not be read past this point.*\n");
+    }
     write_transcript(output, &markdown)?;
     if let Some(output) = output {
         eprintln!("Saved {}", output.display());
@@ -129,7 +139,7 @@ pub fn run(input: &Path, output: Option<&Path>) -> Result<u8, FileError> {
         return Ok(0);
     }
     eprintln!("This transcript is incomplete:");
-    for section in failures {
+    for section in &failures {
         eprintln!("  {} failed", section.range());
     }
     if transcript.stopped_early {
@@ -138,14 +148,16 @@ pub fn run(input: &Path, output: Option<&Path>) -> Result<u8, FileError> {
     if let Some(error) = decode_error {
         eprintln!("  {error}");
     }
-    eprintln!(
-        "Run it again{} to retry only what is missing.",
-        if output.is_some() {
-            " with a new output file"
-        } else {
-            ""
-        }
-    );
+    if transcript.stopped_early || !failures.is_empty() {
+        eprintln!(
+            "Run it again{} to retry only what is missing.",
+            if output.is_some() {
+                " with a new output file"
+            } else {
+                ""
+            }
+        );
+    }
     Ok(4)
 }
 
@@ -452,6 +464,16 @@ fn clock(seconds: usize) -> String {
     }
 }
 
+/// How well ffmpeg could read the file. The messages are for the user.
+enum Decoded {
+    Whole,
+    /// Read to the end, but skipped something on the way. ffmpeg also logs
+    /// harmless faults, so this is a warning.
+    Damaged(String),
+    /// Gave up before the end.
+    Stopped(String),
+}
+
 /// A running ffmpeg that writes the file's first audio track as s16le, mono,
 /// 16 kHz. Dropping it stops ffmpeg.
 struct Decoder {
@@ -492,31 +514,34 @@ impl Decoder {
         })
     }
 
-    /// Why ffmpeg could not read the whole file, if it could not. Call once its
-    /// audio has ended; a run that stopped early stops ffmpeg instead.
-    fn finish(mut self) -> Option<String> {
+    /// Call once the audio has ended; a run that stopped early stops ffmpeg
+    /// instead, and then there is nothing to say about the file.
+    fn finish(mut self) -> Decoded {
         use std::io::{Seek, SeekFrom};
 
         let mut rest = [0];
         if !matches!(self.audio.read(&mut rest), Ok(0)) {
-            return None;
+            return Decoded::Whole;
         }
-        if self.child.wait().is_ok_and(|status| status.success()) {
-            return None;
-        }
+        let read_to_end = self.child.wait().is_ok_and(|status| status.success());
         let mut log = Vec::new();
         let _ = self.errors.seek(SeekFrom::Start(0));
         let _ = (&self.errors).take(64 * 1024).read_to_end(&mut log);
         let log = String::from_utf8_lossy(&log);
-        Some(if log.contains("matches no streams") {
+        let reason = log.lines().rfind(|line| !line.trim().is_empty());
+        let message = if log.contains("matches no streams") {
             "This file has no audio".to_owned()
         } else {
-            let reason = log.lines().rfind(|line| !line.trim().is_empty());
             format!(
                 "ffmpeg had a problem with this file: {}",
                 reason.unwrap_or("no reason given")
             )
-        })
+        };
+        match (read_to_end, reason) {
+            (true, None) => Decoded::Whole,
+            (true, Some(_)) => Decoded::Damaged(message),
+            (false, _) => Decoded::Stopped(message),
+        }
     }
 }
 

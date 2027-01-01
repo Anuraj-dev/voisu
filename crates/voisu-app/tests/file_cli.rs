@@ -15,6 +15,10 @@ use tempfile::TempDir;
 use voisu_core::PROTOCOL_VERSION;
 
 const BYTES_PER_SECOND: usize = 32_000;
+const DEEPGRAM_HEARD: &str = "Book the room Tuesday afternoon.";
+const GROQ_HEARD: &str = "Schedule the review Wednesday morning.";
+/// "meeting" is a word neither provider heard.
+const REWORDED: &str = "Book the meeting Wednesday morning.";
 
 struct Harness {
     root: TempDir,
@@ -172,8 +176,9 @@ fn a_file_becomes_a_markdown_transcript_with_time_ranges() {
 
 #[test]
 fn dictation_works_while_a_file_is_transcribed() {
-    let harness = Harness::new(150);
-    let _daemon = harness.start_daemon(&[("VOISU_TEST_PROVIDER_DELAY_MS", "3000")]);
+    // Four pieces, so some are left to wait even if Start is slow to land.
+    let harness = Harness::new(300);
+    let _daemon = harness.start_daemon(&[("VOISU_TEST_PROVIDER_DELAY_MS", "1500")]);
     let mut file = harness
         .cli(&["file", "meeting.mp4"])
         .stdout(Stdio::piped())
@@ -184,14 +189,16 @@ fn dictation_works_while_a_file_is_transcribed() {
     let mut line = String::new();
     progress.read_line(&mut line).unwrap();
     assert!(line.starts_with("Cloud:"), "{line}");
-    // Busy only while the first piece is being transcribed. Naming the other
+    // Busy only while a piece is being transcribed. Naming the other
     // Engine means this probe itself is never transcribed.
-    wait_until("the first piece", || {
+    wait_until("a piece to run", || {
         send_piece(&harness.socket(), "local")["file_piece"] == "busy"
     });
 
-    let started = harness.voisu(&["start"]);
-    assert!(started.status.success(), "{}", stderr(&started));
+    // Not the CLI: its 2 s limit would test how busy this machine is.
+    let started = request(&harness.socket(), r#"{"version":1,"command":"start"}"#, &[]);
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(started["state"], "recording", "{started}");
     // The next piece waits for the Recording instead of competing with it.
     let mut lines = progress.lines().map(Result::unwrap);
     assert!(lines.any(|line| line.starts_with("Waiting for dictation")));
@@ -206,7 +213,7 @@ fn dictation_works_while_a_file_is_transcribed() {
         .read_to_string(&mut transcript)
         .unwrap();
     assert!(file.wait().unwrap().success(), "{rest:?}");
-    assert_eq!(transcript.matches("Hello from the file.").count(), 2);
+    assert_eq!(transcript.matches("Hello from the file.").count(), 4);
 }
 
 #[test]
@@ -224,7 +231,9 @@ fn a_rerun_sends_only_what_is_missing() {
         assert_eq!(damaged.status.code(), Some(4));
         let message = stderr(&damaged);
         assert!(message.contains("moov atom not found"), "{message}");
-        assert!(read(&harness.path("part.md")).contains("0:00–1:15"));
+        let part = read(&harness.path("part.md"));
+        assert!(part.contains("0:00–1:15"), "{part}");
+        assert!(part.contains("could not be read past this point"), "{part}");
         assert_eq!(harness.saved_pieces(), 1);
     }
     // Every Provider call now fails, so the first part can only be a saved one.
@@ -239,6 +248,52 @@ fn a_rerun_sends_only_what_is_missing() {
         String::from_utf8_lossy(&rerun.stdout),
         "# meeting.mp4\n\n## 0:00–1:15\n\nHello from the file.\n\n## 1:15–2:30\n\n*This part could not be transcribed.*\n"
     );
+}
+
+#[test]
+fn skipped_audio_is_reported() {
+    let harness = Harness::new(5);
+    let _daemon = harness.start_daemon(&[]);
+    // What ffmpeg does with damage in the middle: log it, go on, exit 0.
+    harness.write_ffmpeg(
+        "while [ \"$1\" != -i ]; do shift; done\necho 'Error decoding packet' >&2\n\
+         exec /bin/cat \"${2#file:}\"\n",
+    );
+    let output = harness.voisu(&["file", "meeting.mp4"]);
+    assert!(output.status.success(), "{output:?}");
+    let message = stderr(&output);
+    assert!(message.contains("Some audio may be missing"), "{message}");
+    assert!(message.contains("Error decoding packet"), "{message}");
+}
+
+/// The daemon reads `voisu deepgram` at start, but the announcement is made
+/// from the setting as it is now.
+#[test]
+fn deepgram_turned_off_without_a_restart_gets_no_audio() {
+    let harness = Harness::new(5);
+    // Only Deepgram can answer, so any text would have come from it.
+    let _daemon = harness.start_daemon(&[("VOISU_TEST_PROVIDER_COMPLETE_FAILURE", "groq")]);
+    assert!(harness.voisu(&["file", "meeting.mp4"]).status.success());
+    assert!(harness.voisu(&["deepgram", "off"]).status.success());
+    let output = harness.voisu(&["file", "meeting.mp4"]);
+    let message = stderr(&output);
+    assert!(message.contains("audio to Groq. "), "{message}");
+    assert_eq!(output.status.code(), Some(4), "{message}");
+}
+
+#[test]
+fn a_file_is_never_reworded_by_intent_reconstruction() {
+    let harness = Harness::new(5);
+    let _daemon = harness.start_daemon(&[
+        ("VOISU_ENABLE_INTENT_RECONSTRUCTION", "1"),
+        ("VOISU_TEST_DEEPGRAM_TRANSCRIPT", DEEPGRAM_HEARD),
+        ("VOISU_TEST_GROQ_TRANSCRIPT", GROQ_HEARD),
+        ("VOISU_TEST_RECONCILIATION_RESULT", REWORDED),
+    ]);
+    let output = harness.voisu(&["file", "meeting.mp4"]);
+    assert!(output.status.success(), "{output:?}");
+    let transcript = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(!transcript.contains(REWORDED), "{transcript}");
 }
 
 #[test]
@@ -283,16 +338,19 @@ fn a_piece_is_refused_when_the_engine_is_not_the_announced_one() {
 }
 
 fn send_piece(socket: &Path, engine: &str) -> serde_json::Value {
+    let command = format!(
+        r#"{{"version":1,"command":{{"transcribe_piece":{{"engine":"{engine}","pcm_bytes":4}}}}}}"#
+    );
+    request(socket, &command, &[1, 0, 2, 0])
+}
+
+fn request(socket: &Path, command: &str, payload: &[u8]) -> serde_json::Value {
     let mut stream = UnixStream::connect(socket).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
         .unwrap();
-    writeln!(
-        stream,
-        r#"{{"version":1,"command":{{"transcribe_piece":{{"engine":"{engine}","pcm_bytes":4}}}}}}"#
-    )
-    .unwrap();
-    stream.write_all(&[1, 0, 2, 0]).unwrap();
+    writeln!(stream, "{command}").unwrap();
+    stream.write_all(payload).unwrap();
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).unwrap();
     serde_json::from_str(&line).unwrap()

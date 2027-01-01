@@ -3775,14 +3775,23 @@ fn admit_file_piece(
             user_terms: snapshot.user_terms,
         });
     }
-    let (deepgram, groq, mut validator) = rebuild_replay_adapters(
+    let (deepgram, groq, _) = rebuild_replay_adapters(
         controlled,
-        deepgram_enabled,
+        // `voisu file` announces the providers from the config as it is now. A
+        // Deepgram turned off since this daemon started must not get the audio.
+        deepgram_enabled && voisu_app::config::deepgram_enabled(),
         &voisu_app::dictionary::deepgram_keyterms(&snapshot.merged),
         &voisu_app::dictionary::whisper_prompt_for_terms(&snapshot.merged),
         &voisu_app::config::transcription_language(),
         reaper,
     );
+    // A file's text stays as spoken whatever the Writing setting, so never
+    // with Intent Reconstruction, which may reword it.
+    let mut validator: Box<dyn TranscriptValidator> = if controlled {
+        Box::new(ControlledValidator::from_env(false))
+    } else {
+        Box::new(MergeResultValidator::new(reaper.clone()))
+    };
     validator.set_user_vocabulary(snapshot.user_terms);
     validator.set_dictionary_terms(snapshot.merged);
     Ok(FilePieceWork::Cloud {
