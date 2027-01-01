@@ -1,5 +1,5 @@
 Name:           voisu
-Version:        1.9.1
+Version:        1.10.0
 %{!?voisu_commit:%global voisu_commit unknown}
 # Release is computed by the build scripts and baked in as %%global voisu_release
 # (see packaging/rpm-lib.sh for the unified policy). ONE spec, all channels:
@@ -208,6 +208,9 @@ install -D -m 0644 packaging/icons/voisu.svg %{buildroot}%{_datadir}/icons/hicol
 %{_userunitdir}/voisu-overlay.service
 
 %changelog
+* Fri Jan 01 2027 Voisu maintainers <voisu@example.invalid> - 1.10.0-1
+- feat(cli): transcribe an existing audio or video file (#393)
+
 * Wed Dec 30 2026 Voisu maintainers <voisu@example.invalid> - 1.9.1-1
 - fix(cloud): return to Groq and Deepgram before Nari Labs shuts down (#391)
 
