@@ -40,6 +40,7 @@ depends=('gtk4'
 # above is libvulkan.so.1, which libggml-vulkan.so links.
 makedepends=('cargo' 'cmake' 'shaderc' 'vulkan-headers' 'spirv-headers')
 optdepends=('libei: direct Delivery of the Transcript into the focused window'
+            'ffmpeg: transcribe audio and video files with voisu file'
             'xdg-desktop-portal-kde: portal backend for KDE Plasma'
             'xdg-desktop-portal-hyprland: portal backend for Hyprland')
 # ring bundles C crypto objects; makepkg's default LTO drops ring_core_* symbols

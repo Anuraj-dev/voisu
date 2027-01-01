@@ -7,7 +7,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use voisu_core::{Command, PROTOCOL_VERSION, Request, Response, VersionEnvelope, socket_path};
+use voisu_core::{
+    AsrMode, Command, PROTOCOL_VERSION, Request, Response, VersionEnvelope, socket_path,
+};
 
 use crate::system::DIAGNOSTIC_RESPONSE_DEADLINE;
 
@@ -51,6 +53,21 @@ pub enum DaemonClientError {
 
 /// Sends one command to the daemon and returns its typed response.
 pub fn send_command(command: Command) -> Result<Response, DaemonClientError> {
+    send(command, &[])
+}
+
+/// Sends one piece of a file, s16le/mono/16 kHz, to be transcribed by `engine`.
+pub fn send_file_piece(engine: AsrMode, pcm: &[u8]) -> Result<Response, DaemonClientError> {
+    send(
+        Command::TranscribePiece {
+            engine,
+            pcm_bytes: pcm.len(),
+        },
+        pcm,
+    )
+}
+
+fn send(command: Command, payload: &[u8]) -> Result<Response, DaemonClientError> {
     let path = socket_path().map_err(DaemonClientError::Socket)?;
     let mut stream = UnixStream::connect(path).map_err(|_| DaemonClientError::Unavailable)?;
 
@@ -65,7 +82,7 @@ pub fn send_command(command: Command) -> Result<Response, DaemonClientError> {
     // shares the longer processing budget. `history` and `export` read the
     // bounded diagnostic store instead, which has its own budget.
     let response_deadline = match &command {
-        Command::Stop | Command::Toggle | Command::Replay(_) => {
+        Command::Stop | Command::Toggle | Command::Replay(_) | Command::TranscribePiece { .. } => {
             crate::asr_mode::processing_response_deadline()
         }
         Command::History | Command::Export(_) => DIAGNOSTIC_RESPONSE_DEADLINE,
@@ -85,7 +102,10 @@ pub fn send_command(command: Command) -> Result<Response, DaemonClientError> {
     } else {
         Request::new(command)
     };
-    if serde_json::to_writer(&mut stream, &request).is_err() || stream.write_all(b"\n").is_err() {
+    if serde_json::to_writer(&mut stream, &request).is_err()
+        || stream.write_all(b"\n").is_err()
+        || stream.write_all(payload).is_err()
+    {
         return Err(DaemonClientError::Failed {
             code: 1,
             message: "failed to send command to daemon".to_owned(),

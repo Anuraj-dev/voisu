@@ -26,6 +26,7 @@ pkgbase = voisu
 	depends = xdg-desktop-portal
 	depends = vulkan-icd-loader
 	optdepends = libei: direct Delivery of the Transcript into the focused window
+	optdepends = ffmpeg: transcribe audio and video files with voisu file
 	optdepends = xdg-desktop-portal-kde: portal backend for KDE Plasma
 	optdepends = xdg-desktop-portal-hyprland: portal backend for Hyprland
 	options = !lto

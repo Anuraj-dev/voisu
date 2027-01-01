@@ -253,6 +253,36 @@ pub enum Command {
     /// an older daemon cannot decode this command.
     #[serde(rename = "set_asr_mode")]
     SetAsrMode(AsrMode),
+    /// Transcribes one piece of an existing file beside dictation. Additive in
+    /// protocol 1, advertised as [`FILE_PIECES_V1`]. Exactly `pcm_bytes` bytes
+    /// of s16le/mono/16 kHz audio follow the request line on the same
+    /// connection, so the audio never touches the disk.
+    #[serde(rename = "transcribe_piece")]
+    TranscribePiece {
+        /// The Engine the user was told about. The daemon refuses the piece if
+        /// another one is selected by now, so audio never goes to Cloud
+        /// unannounced.
+        engine: AsrMode,
+        pcm_bytes: usize,
+    },
+}
+
+/// The capability of a daemon that accepts [`Command::TranscribePiece`].
+pub const FILE_PIECES_V1: &str = "file_pieces_v1";
+
+/// The most audio one [`Command::TranscribePiece`] carries: two minutes.
+pub const MAX_FILE_PIECE_BYTES: usize = 120 * 16_000 * 2;
+
+/// What became of one piece of a file. A failure is a plain rejection whose
+/// message says why.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilePieceOutcome {
+    Text(String),
+    /// No words were heard in this piece.
+    NoSpeech,
+    /// Dictation or another file has Voisu right now; send the piece again.
+    Busy,
 }
 
 /// Correlation ID accepted by the diagnostic-export command.
@@ -605,6 +635,9 @@ pub struct Response {
     /// Structured ASR mode status. Missing on older daemons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asr_mode: Option<AsrModeStatus>,
+    /// The answer to [`Command::TranscribePiece`], absent when it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_piece: Option<FilePieceOutcome>,
 }
 
 /// One transport page of a serialized diagnostic history or export.
@@ -698,6 +731,7 @@ impl Response {
             recording_remaining_ms: None,
             readiness: None,
             capabilities: Vec::new(),
+            file_piece: None,
             asr_mode: None,
         }
     }

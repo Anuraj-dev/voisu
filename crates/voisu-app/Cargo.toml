@@ -50,6 +50,8 @@ depends = "$auto, libvulkan1, xdg-desktop-portal, pipewire-bin, wireplumber, wl-
 # libei is dlopen()'d by SONAME at runtime (an optional auto-type capability),
 # never linked -- so it is Recommends, mirroring the RPM `Recommends: libei`.
 recommends = "libei1"
+# Only `voisu file` runs ffmpeg.
+suggests = "ffmpeg"
 # Overlay binary is feature-gated; build with the same feature the RPM uses.
 features = ["overlay"]
 maintainer-scripts = "../../packaging/deb"

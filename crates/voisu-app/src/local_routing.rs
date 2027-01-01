@@ -7,8 +7,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use voisu_core::{
-    AsrMode, DaemonState, DeliveryOutcome, LifecycleEvidence, LifecycleStage, LocalAsrDiagnostic,
-    LocalAsrOutcome, LocalReadiness, Response, Transcript, stop_anchored_timings,
+    AsrMode, DaemonState, DeliveryOutcome, FilePieceOutcome, LifecycleEvidence, LifecycleStage,
+    LocalAsrDiagnostic, LocalAsrOutcome, LocalReadiness, Response, Transcript,
+    stop_anchored_timings,
 };
 
 use crate::local_model::ActiveReceipt;
@@ -102,6 +103,9 @@ struct Gate {
     /// The supervisor is checked out to a reload thread. Refresh, release
     /// and the idle timer leave the absent stand-in alone; inference waits.
     loading_in_background: bool,
+    /// A [`FilePiece`] has the worker. Unlike a Recording it does not refuse
+    /// the next Start: that Recording joins, and its Stop waits for the piece.
+    file_piece: bool,
     /// A reload `admit` started, for its caller to run off the gate lock.
     pending_load: Option<PendingLoad>,
     #[cfg(test)]
@@ -158,6 +162,7 @@ impl Gate {
             idle_since: None,
             parked: false,
             loading_in_background: false,
+            file_piece: false,
             pending_load: None,
             #[cfg(test)]
             test_clock: None,
@@ -306,9 +311,10 @@ impl Gate {
     }
 
     fn admit(&mut self, kind_ready_required: bool) -> LocalAdmission {
-        if self.loading_in_background && self.admitted_generation.is_none() {
-            // A Start abandoned during a reload left the load running: this
-            // Start joins it, and its Stop waits on the same load.
+        if (self.loading_in_background || self.file_piece) && self.admitted_generation.is_none() {
+            // A Start abandoned during a reload left the load running, or a
+            // file piece has the worker: this Start joins it, and its Stop
+            // waits for the same load or piece.
             return match self.receipt.clone() {
                 Some(receipt) if !self.cloud_selected() => {
                     self.admitted_generation = Some(self.lifecycle.generation());
@@ -451,10 +457,13 @@ impl Gate {
             self.readiness = LocalReadiness::Busy;
             return self.readiness.clone();
         }
-        if self.loading_in_background && !self.inference_checked_out && !self.cloud_selected() {
+        if (self.file_piece || (self.loading_in_background && !self.inference_checked_out))
+            && !self.cloud_selected()
+        {
             // A Start abandoned during a reload left the load running with no
-            // admission: the next Start may join it (see `admit`), so the
-            // daemon's pre-capture check must see Ready, not Loading.
+            // admission, or a file piece has the worker: the next Start may
+            // join it (see `admit`), so the daemon's pre-capture check must
+            // see Ready, not Loading or Busy.
             if let Some(receipt) = &self.receipt {
                 return LocalReadiness::Ready {
                     model_identity: Some(local_model_identity(receipt)),
@@ -1312,13 +1321,16 @@ struct InferenceSession {
 
 fn take_inference_session() -> Result<InferenceSession, LocalError> {
     let mut gate = gate().lock().map_err(|_| LocalError::Unavailable)?;
-    if gate.loading_in_background {
-        // The worker reloaded at Start is still loading: wait for it.
+    if gate.loading_in_background || gate.file_piece {
+        // The worker reloaded at Start is still loading, or a file piece that
+        // began before this Recording is finishing: wait for it.
         #[cfg(test)]
         LOAD_WAITS.fetch_add(1, Ordering::SeqCst);
         let wait = load_wait(&gate);
         gate = load_finished()
-            .wait_timeout_while(gate, wait, |gate| gate.loading_in_background)
+            .wait_timeout_while(gate, wait, |gate| {
+                gate.loading_in_background || gate.file_piece
+            })
             .map_err(|_| LocalError::Unavailable)?
             .0;
     }
@@ -1341,21 +1353,28 @@ fn take_inference_session() -> Result<InferenceSession, LocalError> {
         gate.release_admission();
         return Err(LocalError::Unavailable);
     }
-    let supervisor = gate.lifecycle.take_supervisor();
     let coordinator = std::mem::replace(&mut gate.coordinator, DeliveryCoordinator::new());
-    gate.inference_checked_out = true;
     gate.readiness = LocalReadiness::Busy;
     gate.publish(gate.readiness.clone());
-    Ok(InferenceSession {
+    Ok(check_out(&mut gate, receipt, coordinator))
+}
+
+fn check_out(
+    gate: &mut Gate,
+    receipt: ActiveReceipt,
+    coordinator: DeliveryCoordinator,
+) -> InferenceSession {
+    gate.inference_checked_out = true;
+    InferenceSession {
         receipt_hash: receipt.receipt_hash,
         catalog_id: receipt.catalog_id,
         language: receipt.language,
         runtime: gate.runtime.clone(),
         requested_device: gate.requested_device.clone(),
         sentinel: gate.sentinel.clone(),
-        supervisor,
+        supervisor: gate.lifecycle.take_supervisor(),
         coordinator,
-    })
+    }
 }
 
 fn restore_inference_session(session: InferenceSession) {
@@ -1920,9 +1939,10 @@ impl Drop for UnstartedAdmission {
         if let Ok(mut gate) = gate().lock()
             // Only an admission no Recording or inference has taken over; a
             // begun Recording keeps its worker until it completes or abandons.
+            // A file piece's inference is not this admission's.
             && gate.admitted_generation.is_some()
             && gate.admitted_recording.is_none()
-            && !gate.inference_checked_out
+            && (!gate.inference_checked_out || gate.file_piece)
         {
             gate.release_admission();
         }
@@ -2095,6 +2115,111 @@ pub fn complete_replay(
     );
     restore_inference_session(session);
     decision.map_err(LocalError::Tail)
+}
+
+/// The Local worker, held for one piece of a file. Dropping it returns the
+/// worker on every path, a panic included, and wakes a Recording waiting on it.
+pub struct FilePiece {
+    session: Option<InferenceSession>,
+}
+
+impl FilePiece {
+    /// Takes over a successful [`admit_local`] before any later admission runs,
+    /// and frees the admission so a Recording can start meanwhile.
+    #[must_use]
+    pub fn begin() -> Self {
+        if let Ok(mut gate) = gate().lock() {
+            gate.reset_sentinel();
+            gate.file_piece = true;
+            gate.admitted_generation = None;
+        }
+        Self { session: None }
+    }
+
+    /// Blocks until the piece is transcribed. Words come back as spoken, with
+    /// Dictionary corrections: Writing, Layout and Tone are for dictation.
+    pub fn transcribe(
+        mut self,
+        piece_id: &str,
+        pcm: Vec<u8>,
+        user_terms: &[String],
+    ) -> Result<FilePieceOutcome, LocalError> {
+        {
+            let gate = gate().lock().map_err(|_| LocalError::Unavailable)?;
+            let wait = load_wait(&gate);
+            let mut gate = load_finished()
+                .wait_timeout_while(gate, wait, |gate| gate.loading_in_background)
+                .map_err(|_| LocalError::Unavailable)?
+                .0;
+            if gate.admitted_generation.is_some() {
+                // A Recording started while the worker loaded: it goes first.
+                return Ok(FilePieceOutcome::Busy);
+            }
+            let receipt = gate.receipt.clone().ok_or(LocalError::Unavailable)?;
+            if gate.loading_in_background || gate.lifecycle.state() != WorkerState::Ready {
+                return Err(LocalError::Unavailable);
+            }
+            // Its own coordinator: the gate's belongs to the Recording that may
+            // begin while this piece runs.
+            self.session = Some(check_out(&mut gate, receipt, DeliveryCoordinator::new()));
+        }
+        let session = self.session.as_mut().expect("checked out above");
+        let device = session.supervisor.observed_device().to_owned();
+        let outcome = match no_speech_outcome(speech_check(&pcm), &device) {
+            Some(outcome) => outcome,
+            None => {
+                let request_id = format!("{piece_id}-asr");
+                match infer_unlocked(session, piece_id, &request_id, pcm.clone(), user_terms) {
+                    Ok(outcome) => outcome,
+                    Err(_) if is_silence_pcm(&pcm) => silence_outcome(&device)?,
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        let formatting = LocalFormatting::new(crate::config::WritingMode::Literal, None);
+        match decide_replay(
+            piece_id,
+            &pcm,
+            outcome,
+            user_terms,
+            formatting.for_model_language(&session.language),
+            &mut session.coordinator,
+            &session.sentinel,
+        )
+        .map_err(LocalError::Tail)?
+        {
+            TerminalDecision::Transcript(text) => Ok(FilePieceOutcome::Text(text)),
+            TerminalDecision::NoText { .. } => Ok(FilePieceOutcome::NoSpeech),
+        }
+    }
+}
+
+impl Drop for FilePiece {
+    fn drop(&mut self) {
+        let mut reload = None;
+        if let Ok(mut gate) = gate().lock() {
+            gate.file_piece = false;
+            if let Some(session) = self.session.take() {
+                gate.lifecycle.restore_supervisor(session.supervisor);
+                gate.inference_checked_out = false;
+            }
+            if gate.admitted_generation.is_none() {
+                gate.release_admission();
+            } else if gate.lifecycle.state() != WorkerState::Ready
+                && !gate.loading_in_background
+                && let Some(receipt) = gate.receipt.clone()
+                && gate.begin_reload(&receipt)
+            {
+                // The piece lost the worker a Recording joined: reload it, as
+                // after an idle unload, so that Recording's Stop still works.
+                reload = gate.pending_load.take();
+            }
+        }
+        load_finished().notify_all();
+        if let Some(load) = reload {
+            spawn_background_load(load);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -3014,6 +3139,117 @@ mod tests {
             gate().lock().unwrap().receipt.as_ref().unwrap(),
             &parakeet_receipt()
         );
+    }
+
+    /// An admitted piece that holds the worker, as during its inference.
+    fn running_piece() -> FilePiece {
+        let mut piece = FilePiece::begin();
+        let mut held = gate().lock().unwrap();
+        let receipt = held.receipt.clone().unwrap();
+        piece.session = Some(check_out(&mut held, receipt, DeliveryCoordinator::new()));
+        piece
+    }
+
+    #[test]
+    fn a_start_cancelled_during_a_file_piece_does_not_block_the_next_one() {
+        let _session = test_session();
+        inject_ready(fixture_receipt(), "hello");
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+        let piece = running_piece();
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+        drop(UnstartedAdmission::claim(true));
+        drop(piece);
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+    }
+
+    #[test]
+    fn a_recording_survives_a_file_piece_that_loses_the_worker() {
+        let _session = test_session();
+        inject_ready(fixture_receipt(), "hello");
+        {
+            let mut held = gate().lock().unwrap();
+            held.lifecycle.child_mut().unwrap().crash = true;
+            held.test_next_worker = Some(reloaded_worker());
+        }
+        let release = hold_the_load();
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+        let mut piece = running_piece();
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+        begin_live("during");
+        let session = piece.session.as_mut().unwrap();
+        infer_unlocked(session, "piece", "piece-asr", vec![1, 0, 2, 0], &[]).unwrap_err();
+        drop(piece);
+        release.send(()).unwrap();
+
+        let completion =
+            complete_recording("during", vec![1, 0, 2, 0], &[], LITERAL, false, false).unwrap();
+        assert_eq!(
+            completion.decision,
+            TerminalDecision::Transcript("reloaded".to_owned())
+        );
+        join_background_loads_for_tests();
+    }
+
+    #[test]
+    fn a_recording_starts_during_a_file_piece_and_its_stop_waits_for_it() {
+        let _session = test_session();
+        inject_ready(fixture_receipt(), "hello");
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+        let piece = running_piece();
+
+        assert!(gate().lock().unwrap().refresh().admits_capture());
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+        begin_live("during");
+        let waits = LOAD_WAITS.load(Ordering::SeqCst);
+        let stop = std::thread::spawn(|| {
+            complete_recording("during", vec![1, 0, 2, 0], &[], LITERAL, false, false)
+        });
+        while LOAD_WAITS.load(Ordering::SeqCst) == waits {
+            assert!(!stop.is_finished(), "Stop did not wait for the piece");
+            std::thread::yield_now();
+        }
+        drop(piece);
+
+        let completion = stop.join().unwrap().unwrap();
+        assert_eq!(
+            completion.decision,
+            TerminalDecision::Transcript("hello".to_owned())
+        );
+        // The piece's return did not replace the Recording's live coordinator.
+        authorize_and_confirm_delivery("during", "hello", false).unwrap();
+    }
+
+    #[test]
+    fn a_file_piece_is_transcribed_and_returns_the_worker() {
+        let _session = test_session();
+        inject_ready(fixture_receipt(), "hello");
+        for id in ["piece-1", "piece-2"] {
+            assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+            assert_eq!(
+                FilePiece::begin()
+                    .transcribe(id, vec![1, 0, 2, 0], &[])
+                    .unwrap(),
+                FilePieceOutcome::Text("hello".to_owned())
+            );
+        }
+        let gate = gate().lock().unwrap();
+        assert!(!gate.file_piece && !gate.inference_checked_out);
+        assert!(gate.admitted_generation.is_none());
+    }
+
+    #[test]
+    fn a_file_piece_gives_way_to_a_recording_admitted_before_it_runs() {
+        let _session = test_session();
+        inject_ready(fixture_receipt(), "hello");
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+        let piece = FilePiece::begin();
+        assert!(matches!(admit_local(true), LocalAdmission::Ready { .. }));
+        begin_live("first");
+        assert_eq!(
+            piece.transcribe("piece", vec![1, 0, 2, 0], &[]).unwrap(),
+            FilePieceOutcome::Busy
+        );
+        complete_recording("first", vec![1, 0, 2, 0], &[], LITERAL, false, false).unwrap();
     }
 
     #[test]

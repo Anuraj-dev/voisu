@@ -28,6 +28,7 @@ const IO_DEADLINE: Duration = Duration::from_secs(2);
 const MAX_MODE_RESPONSE_BYTES: usize = 64 * 1024;
 pub const LOCAL_UNAVAILABLE: &str = "Local selected; model unavailable";
 const LOCAL_START_REFUSED: &str = "Local ASR is unavailable; Start refused before capture";
+const LOCAL_FILE_REFUSED: &str = "The Local model isn't ready; check it with: voisu doctor";
 const LOCAL_REPLAY_REFUSED: &str = "Local ASR is unavailable; Replay refused before capture";
 
 /// Owned Cloud vs Local execution resources. Choose this before constructing
@@ -99,6 +100,8 @@ pub enum RecordingAdmission {
 pub enum CaptureKind {
     Start,
     Replay,
+    /// One piece of an existing file (`voisu file`).
+    File,
 }
 
 impl CaptureKind {
@@ -106,6 +109,7 @@ impl CaptureKind {
         match self {
             Self::Start => LOCAL_START_REFUSED,
             Self::Replay => LOCAL_REPLAY_REFUSED,
+            Self::File => LOCAL_FILE_REFUSED,
         }
     }
 }
@@ -523,7 +527,10 @@ fn blocked_status(active: Option<AsrMode>, error: impl Into<String>) -> AsrModeS
 }
 
 pub fn attach_status(response: &mut Response, active: Option<AsrMode>) {
-    response.capabilities = vec![ASR_MODE_V1.to_owned()];
+    response.capabilities = vec![
+        ASR_MODE_V1.to_owned(),
+        voisu_core::FILE_PIECES_V1.to_owned(),
+    ];
     response.asr_mode = Some(status_report(active));
 }
 

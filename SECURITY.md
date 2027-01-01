@@ -24,6 +24,9 @@ We will acknowledge your report and keep you updated on remediation.
   in chunks while you are still recording; otherwise Groq gets it at stop.
 - **Local mode** (Linux and Windows, opt-in) transcribes on your computer. The
   Recording's audio and text are not sent to a transcription provider.
+- **`voisu file`** (Linux) sends the audio of the file you name to the same
+  providers in Cloud mode, and to none in Local mode. It says which before it
+  starts.
 - **Logs and diagnostics are local-only.** Nothing is uploaded unless the user
   explicitly exports it.
 - **Release packages** are built from tagged commits through the CI release
