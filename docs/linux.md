@@ -222,6 +222,21 @@ By default the Local model stays loaded, so every Recording starts at once. A lo
 
 `voisu local-unload` shows the setting. `voisu local-unload 1800` unloads after 30 minutes (30 to 86400 seconds), and `voisu local-unload off` keeps the model loaded (the default). A model already unloaded stays unloaded until your next Recording. In the interface it is **Local unload** under Settings: Never, after 30 minutes, or after 1 hour. A change applies within 30 seconds, without a restart.
 
+## Transcribe a file
+
+`voisu file` turns an audio or video file you already have into a Markdown transcript. It needs [ffmpeg](https://ffmpeg.org) and a running Voisu.
+
+```sh
+voisu file meeting.mp4 -o meeting.md
+```
+
+Without `-o` the transcript goes to the terminal. An existing output file is never overwritten. Nothing is pasted, and the file does not appear in your history.
+
+- **Engine.** It uses the Engine you have selected and says which one before it starts. Cloud sends the file's audio to Groq and Deepgram and counts towards the same limits as your dictation. Local keeps it on your computer.
+- **Dictation keeps working.** Your Recordings go first, and the file waits for them. With a Local model, a Recording you stop while a part is being transcribed waits for that part, at most 30 seconds of audio.
+- **The text is as spoken.** The audio is cut at pauses, and each part gets its time range as a heading. Your Dictionary applies. Writing, Layout and Tone do not.
+- **If a part fails,** the transcript marks it and the command exits with code 4. Run it again with a new output file, and only the missing parts are transcribed. Until a file is complete, its finished parts stay in `~/.local/state/voisu/file-pieces`, readable only by you. Parts older than 7 days are deleted the next time you run `voisu file`.
+
 ## Ubuntu GNOME troubleshooting
 
 - **Voisu is not running after login.** The daemon waits up to 20 seconds for GNOME to export `WAYLAND_DISPLAY` and `DISPLAY`. If `voisu service status` still shows inactive or failed, run `voisu service restart` once the desktop is up, and check `journalctl --user -u voisu.service`.

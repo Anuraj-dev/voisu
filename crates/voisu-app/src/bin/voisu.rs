@@ -1,4 +1,6 @@
+use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use voisu_app::config::{DeliveryMode, RenderingPolicy, StoredDelivery, Switch, Tone, WritingMode};
@@ -14,6 +16,7 @@ enum CliAction {
     Daemon(Command),
     History { json: bool, verbose: bool },
     Replay { path: String, json: bool },
+    File(FileArgs),
     Doctor { verbose: bool },
     Setup,
     KeySet(Provider),
@@ -41,6 +44,11 @@ enum CliAction {
     Version,
 }
 
+struct FileArgs {
+    input: PathBuf,
+    output: Option<PathBuf>,
+}
+
 #[derive(Debug)]
 enum OverlayPositionAction {
     Show,
@@ -57,6 +65,7 @@ fn main() -> ExitCode {
         Ok(CliAction::Daemon(command)) => daemon_command(command),
         Ok(CliAction::History { json, verbose }) => history_command(json, verbose),
         Ok(CliAction::Replay { path, json }) => replay_command(&path, json),
+        Ok(CliAction::File(FileArgs { input, output })) => file_command(&input, output.as_deref()),
         Ok(CliAction::Doctor { verbose }) => doctor(verbose),
         Ok(CliAction::Setup) => setup(),
         Ok(CliAction::KeySet(provider)) => match credential_from_stdin() {
@@ -181,6 +190,14 @@ fn replay_command(path: &str, json: bool) -> ExitCode {
     }
     println!("{}", response.message);
     ExitCode::SUCCESS
+}
+
+/// `voisu file`. The transcript goes to `-o` or stdout; progress to stderr.
+fn file_command(input: &Path, output: Option<&Path>) -> ExitCode {
+    match voisu_app::file_transcript::run(input, output) {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => fail(error.exit_code, &error.message),
+    }
 }
 
 /// `voisu history`. By default renders a human-first, newest-first view that
@@ -812,7 +829,34 @@ fn block_on<T>(future: BoundaryFuture<'_, T>) -> Result<T, BoundaryError> {
         .block_on(future)
 }
 
+/// `<input> [-o <output>]`, in either order. File names need not be UTF-8.
+fn parse_file_args(arguments: impl Iterator<Item = OsString>) -> Result<FileArgs, String> {
+    const FILE_USAGE: &str = "usage: voisu file <audio-or-video> [-o <output.md>]";
+    let (mut input, mut output) = (None, None);
+    let mut arguments = arguments;
+    while let Some(argument) = arguments.next() {
+        let (slot, value) = if argument == "-o" || argument == "--output" {
+            (&mut output, arguments.next().ok_or(FILE_USAGE)?)
+        } else if argument.as_encoded_bytes().starts_with(b"-") {
+            return Err(FILE_USAGE.to_owned());
+        } else {
+            (&mut input, argument)
+        };
+        if slot.replace(PathBuf::from(value)).is_some() {
+            return Err(FILE_USAGE.to_owned());
+        }
+    }
+    Ok(FileArgs {
+        input: input.ok_or(FILE_USAGE)?,
+        output,
+    })
+}
+
 fn parse_command() -> Result<CliAction, String> {
+    let mut raw = std::env::args_os().skip(1);
+    if raw.next().is_some_and(|command| command == "file") {
+        return parse_file_args(raw).map(CliAction::File);
+    }
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match arguments.as_slice() {
         [command] if command == "start" => Ok(CliAction::Daemon(Command::Start)),
@@ -1046,6 +1090,8 @@ commands:
   toggle                        start or stop a Recording
   status                        show what Voisu is doing
   shortcut                      show your Trigger Key
+  file <audio-or-video> [-o <output.md>]
+                                transcribe a file you already have
   history [--json|--verbose]    list recent Recordings
   export <recording-id>         print one Recording's details for a bug report
   doctor [--verbose|-v]         check that everything works

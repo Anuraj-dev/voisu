@@ -29,6 +29,7 @@ depends=('gtk4'
          'xdg-desktop-portal'
          'vulkan-icd-loader')
 optdepends=('libei: direct Delivery of the Transcript into the focused window'
+            'ffmpeg: transcribe audio and video files with voisu file'
             'xdg-desktop-portal-kde: portal backend for KDE Plasma'
             'xdg-desktop-portal-hyprland: portal backend for Hyprland')
 provides=("voisu=$pkgver")

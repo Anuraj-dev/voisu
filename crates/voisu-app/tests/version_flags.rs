@@ -17,6 +17,8 @@ commands:
   toggle                        start or stop a Recording
   status                        show what Voisu is doing
   shortcut                      show your Trigger Key
+  file <audio-or-video> [-o <output.md>]
+                                transcribe a file you already have
   history [--json|--verbose]    list recent Recordings
   export <recording-id>         print one Recording's details for a bug report
   doctor [--verbose|-v]         check that everything works

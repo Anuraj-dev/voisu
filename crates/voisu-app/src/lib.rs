@@ -9,6 +9,7 @@ pub mod dictionary;
 pub mod doctor;
 pub mod dpr_pipeline;
 pub mod feedback;
+pub mod file_transcript;
 pub mod focus;
 pub mod history_view;
 pub mod hyprland_bindings;

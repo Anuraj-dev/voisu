@@ -49,16 +49,17 @@ use voisu_core::{
     ActiveCapture, AsrMode, AudioCapture, AudioChunk, BoundaryError, BoundaryFuture, BoundaryKind,
     CancelRegistry, CaptureLimit, CapturedAudio, Command, DaemonReadiness, DaemonState,
     DeadlineClock, DeliveryAdapter, DeliveryMethod, DeliveryOutcome, DiagnosticPage,
-    DiagnosticRecord, DiagnosticStore, DprDiagnostic, EnglishEligibilityOutcome,
-    IntentReconstructionDiagnostic, LifecycleEvidence, LifecycleStage, MergeResult, OverlayEvent,
-    OverlayOutcome, PROTOCOL_VERSION, PasteActionState, PasteBackend, PreparedTranscriptDecision,
-    Provider, ProviderCompletion, ProviderCoordinator, ProviderFailure, ProviderFailureStage,
-    ProviderStream, ProviderStreams, ProviderWordConfidences, ReconciliationKind,
-    ReconciliationModel, ReplayFixturePath, ReplayOutcome, Request, Response, RetentionPolicy,
-    ShortcutPortal, SmartWritingDiagnostic, SourceTranscript, SourceTranscriptRecord, Transcript,
-    TranscriptDecision, TranscriptDecisionPipeline, TranscriptProvider, TranscriptValidator,
-    TriggerKeyBinding, VersionEnvelope, clamp_stored_transcript_text, replay_capture,
-    resolve_session, sanitize_source_transcripts, socket_path, stop_anchored_timings,
+    DiagnosticRecord, DiagnosticStore, DprDiagnostic, EnglishEligibilityOutcome, FilePieceOutcome,
+    IntentReconstructionDiagnostic, LifecycleEvidence, LifecycleStage, MAX_FILE_PIECE_BYTES,
+    MergeResult, OverlayEvent, OverlayOutcome, PROTOCOL_VERSION, PasteActionState, PasteBackend,
+    PreparedTranscriptDecision, Provider, ProviderCompletion, ProviderCoordinator, ProviderFailure,
+    ProviderFailureStage, ProviderStream, ProviderStreams, ProviderWordConfidences,
+    ReconciliationKind, ReconciliationModel, ReplayFixturePath, ReplayOutcome, Request, Response,
+    RetentionPolicy, ShortcutPortal, SmartWritingDiagnostic, SourceTranscript,
+    SourceTranscriptRecord, Transcript, TranscriptDecision, TranscriptDecisionPipeline,
+    TranscriptProvider, TranscriptValidator, TriggerKeyBinding, VersionEnvelope,
+    clamp_stored_transcript_text, replay_capture, resolve_session, sanitize_source_transcripts,
+    socket_path, stop_anchored_timings,
 };
 
 const MAX_FRAME_BYTES: u64 = 16 * 1024;
@@ -398,6 +399,13 @@ enum ActorMessage {
         token: u64,
         result: Result<AsrMode, Box<Response>>,
     },
+    /// One piece of a file to transcribe. It runs beside the lifecycle state,
+    /// never as part of it, so it cannot refuse a Recording.
+    TranscribePiece {
+        engine: AsrMode,
+        pcm: Vec<u8>,
+        reply: oneshot::Sender<Response>,
+    },
     /// Graceful shutdown request from the signal handler. The actor stops any
     /// active Recording, waits for every in-flight workflow to acknowledge —
     /// each workflow drains the provider reaper before acknowledging — and only
@@ -607,6 +615,11 @@ async fn actor_loop(
     let mut shutdown_ack: Option<oneshot::Sender<()>> = None;
     let asr_queue = AsrModeQueue::spawn();
     let mut next_admission_token: u64 = 0;
+    // One file piece at a time. The set owns its task so shutdown can cancel
+    // it; its own reaper keeps its cleanup out of every Recording's drain.
+    let file_slot = Arc::new(Semaphore::new(1));
+    let mut file_pieces = tokio::task::JoinSet::new();
+    let file_reaper = ProviderReaper::new();
 
     while let Some(message) = rx.recv().await {
         match message {
@@ -718,6 +731,13 @@ async fn actor_loop(
                     let _ = reply.send(Response::rejected(
                         Some(state_label(&state)),
                         "cannot replay a fixture while a Recording is active",
+                    ));
+                }
+                Command::TranscribePiece { .. } => {
+                    // `serve` reads the audio and sends ActorMessage instead.
+                    let _ = reply.send(Response::rejected(
+                        Some(state_label(&state)),
+                        "this command needs its audio",
                     ));
                 }
                 Command::Start | Command::Toggle
@@ -1525,6 +1545,54 @@ async fn actor_loop(
                 }
                 let _ = reply.send(response);
             }
+            ActorMessage::TranscribePiece { engine, pcm, reply } => {
+                while file_pieces.try_join_next().is_some() {}
+                let daemon_state = state_label(&state);
+                // Dictation goes first: no piece starts while the user speaks
+                // or waits for text.
+                let slot = (matches!(state, ActorState::Idle) && shutdown_ack.is_none())
+                    .then(|| file_slot.clone().try_acquire_owned().ok())
+                    .flatten();
+                let Some(slot) = slot else {
+                    let _ = reply.send(file_piece_response(
+                        daemon_state,
+                        Ok(FilePieceOutcome::Busy),
+                    ));
+                    continue;
+                };
+                let id = next_id;
+                next_id += 1;
+                let (admitted_tx, admitted_rx) = oneshot::channel();
+                let reaper = file_reaper.clone();
+                // Prepared on the admission queue, so an Engine switch or a
+                // Start queued later cannot interleave with taking the worker.
+                asr_queue.admit(
+                    asr_mode::CaptureKind::File,
+                    daemon_state,
+                    active_asr_mode(&state),
+                    move |result| {
+                        let _ = admitted_tx.send(admit_file_piece(
+                            result,
+                            engine,
+                            controlled,
+                            deepgram_enabled,
+                            &reaper,
+                        ));
+                    },
+                );
+                let reaper = file_reaper.clone();
+                file_pieces.spawn(async move {
+                    let outcome = match admitted_rx.await {
+                        Ok(Ok(work)) => {
+                            transcribe_file_piece(work, id, pcm, deepgram_enabled, &reaper).await
+                        }
+                        Ok(Err(message)) => Err(message),
+                        Err(_) => Err("Voisu is shutting down".to_owned()),
+                    };
+                    drop(slot);
+                    let _ = reply.send(file_piece_response(daemon_state, outcome));
+                });
+            }
             ActorMessage::PumpTerminated(id) => {
                 if matches!(&state, ActorState::Recording(recording) if recording.id == id)
                     && let Ok(recording) = take_active_recording(&mut state)
@@ -1738,6 +1806,11 @@ async fn actor_loop(
         // Drop or adoption can still be outstanding when the actor returns and
         // `shutdown` joins it ahead of runtime teardown.
         if shutdown_ack.is_some() && matches!(state, ActorState::Idle) {
+            // A cancelled piece drops its provider streams into its reaper.
+            file_pieces.shutdown().await;
+            file_reaper
+                .drain_to_completion(RECOVERY_ABORT_DEADLINE)
+                .await;
             if let Some(ack) = shutdown_ack.take() {
                 let _ = ack.send(());
             }
@@ -3664,6 +3737,133 @@ async fn replay_recording(
     }
 }
 
+/// What one admitted file piece runs on, by Engine.
+enum FilePieceWork {
+    Cloud {
+        deepgram: Box<dyn TranscriptProvider>,
+        groq: Box<dyn TranscriptProvider>,
+        validator: Box<dyn TranscriptValidator>,
+    },
+    Local {
+        worker: Box<local_routing::FilePiece>,
+        user_terms: Vec<String>,
+    },
+}
+
+/// Runs on the admission queue. Refuses a piece whose Engine is not the one
+/// the user was told about, then takes the adapters or the worker.
+fn admit_file_piece(
+    admitted: Result<AsrMode, Box<Response>>,
+    engine: AsrMode,
+    controlled: bool,
+    deepgram_enabled: bool,
+    reaper: &ProviderReaper,
+) -> Result<FilePieceWork, String> {
+    let mode = admitted.map_err(|response| response.message)?;
+    let unstarted = local_routing::UnstartedAdmission::claim(mode == AsrMode::Local);
+    if mode != engine {
+        return Err(format!(
+            "the engine is now {}; run the command again to use it",
+            asr_mode::engine_name(mode)
+        ));
+    }
+    let snapshot = voisu_app::dictionary::dictionary_snapshot();
+    if mode == AsrMode::Local {
+        unstarted.hand_off();
+        return Ok(FilePieceWork::Local {
+            worker: Box::new(local_routing::FilePiece::begin()),
+            user_terms: snapshot.user_terms,
+        });
+    }
+    let (deepgram, groq, mut validator) = rebuild_replay_adapters(
+        controlled,
+        deepgram_enabled,
+        &voisu_app::dictionary::deepgram_keyterms(&snapshot.merged),
+        &voisu_app::dictionary::whisper_prompt_for_terms(&snapshot.merged),
+        &voisu_app::config::transcription_language(),
+        reaper,
+    );
+    validator.set_user_vocabulary(snapshot.user_terms);
+    validator.set_dictionary_terms(snapshot.merged);
+    Ok(FilePieceWork::Cloud {
+        deepgram,
+        groq,
+        validator,
+    })
+}
+
+async fn transcribe_file_piece(
+    work: FilePieceWork,
+    id: u64,
+    pcm: Vec<u8>,
+    deepgram_enabled: bool,
+    reaper: &ProviderReaper,
+) -> Result<FilePieceOutcome, String> {
+    match work {
+        FilePieceWork::Cloud {
+            mut deepgram,
+            mut groq,
+            mut validator,
+        } => {
+            let result = replay_pcm(
+                pcm,
+                id,
+                &mut deepgram,
+                &mut groq,
+                validator.as_mut(),
+                PROVIDER_DEADLINE,
+                deepgram_enabled,
+            )
+            .await;
+            drop((deepgram, groq, validator));
+            reaper.drain_to_completion(RECOVERY_ABORT_DEADLINE).await;
+            match result {
+                Ok(outcome) => Ok(FilePieceOutcome::Text(outcome.decision.transcript.0)),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        BoundaryKind::SilentRecording
+                            | BoundaryKind::EmptyRecording
+                            | BoundaryKind::TooShortRecording
+                    ) =>
+                {
+                    Ok(FilePieceOutcome::NoSpeech)
+                }
+                Err(error) => {
+                    eprintln!("File piece {id}: {}", error.diagnostic());
+                    Err(error.public_message().to_owned())
+                }
+            }
+        }
+        FilePieceWork::Local { worker, user_terms } => {
+            // Inference blocks for seconds; keep it off the async runtime.
+            let (done_tx, done_rx) = oneshot::channel();
+            std::thread::Builder::new()
+                .name("file-piece".to_owned())
+                .spawn(move || {
+                    let piece_id = voisu_core::correlation_id(id);
+                    let _ = done_tx.send(worker.transcribe(&piece_id, pcm, &user_terms));
+                })
+                .map_err(|error| format!("cannot start transcription: {error}"))?;
+            match done_rx.await {
+                Ok(outcome) => outcome.map_err(|error| error.message()),
+                Err(_) => Err("transcription stopped unexpectedly".to_owned()),
+            }
+        }
+    }
+}
+
+fn file_piece_response(state: DaemonState, outcome: Result<FilePieceOutcome, String>) -> Response {
+    match outcome {
+        Ok(outcome) => {
+            let mut response = Response::success(state, "file piece");
+            response.file_piece = Some(outcome);
+            response
+        }
+        Err(message) => Response::rejected(Some(state), message),
+    }
+}
+
 const MAX_FIXTURE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Opens and reads a replay fixture with no TOCTOU window: the name must be a
@@ -3756,6 +3956,28 @@ async fn run_replay(
     deepgram_enabled: bool,
 ) -> Result<ReplayOutcome, BoundaryError> {
     let bytes = read_fixture(fixture_dir, fixture_name)?;
+    replay_pcm(
+        bytes,
+        id,
+        deepgram,
+        groq,
+        validator,
+        provider_deadline,
+        deepgram_enabled,
+    )
+    .await
+}
+
+/// Runs audio that already exists through both Providers and validation.
+async fn replay_pcm(
+    bytes: Vec<u8>,
+    id: u64,
+    deepgram: &mut Box<dyn TranscriptProvider>,
+    groq: &mut Box<dyn TranscriptProvider>,
+    validator: &mut dyn TranscriptValidator,
+    provider_deadline: Duration,
+    deepgram_enabled: bool,
+) -> Result<ReplayOutcome, BoundaryError> {
     let deepgram_stream = deepgram.start(id)?;
     let groq_stream = match groq.start(id) {
         Ok(stream) => stream,
@@ -4037,6 +4259,25 @@ async fn serve(
         let paged = request.paged;
         let response = match request.command {
             Command::Level { after_seq } => Response::with_level_frames(levels.after(after_seq)),
+            Command::TranscribePiece { engine, pcm_bytes } => {
+                if pcm_bytes == 0 || pcm_bytes % 2 != 0 || pcm_bytes > MAX_FILE_PIECE_BYTES {
+                    return Err("file piece has an invalid size".to_owned());
+                }
+                let mut pcm = vec![0; pcm_bytes];
+                limited.set_limit(pcm_bytes as u64);
+                timeout(IO_DEADLINE, limited.read_exact(&mut pcm))
+                    .await
+                    .map_err(|_| "file piece read deadline elapsed".to_owned())?
+                    .map_err(|error| format!("cannot read file piece: {error}"))?;
+                let (reply, reply_rx) = oneshot::channel();
+                actor
+                    .send(ActorMessage::TranscribePiece { engine, pcm, reply })
+                    .await
+                    .map_err(|_| "lifecycle actor is unavailable".to_owned())?;
+                reply_rx
+                    .await
+                    .map_err(|_| "file piece was cancelled".to_owned())?
+            }
             command => {
                 let (reply_tx, reply_rx) = oneshot::channel();
                 actor

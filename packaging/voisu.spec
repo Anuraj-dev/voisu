@@ -74,6 +74,8 @@ Requires:       wireplumber
 Requires:       curl
 Requires:       /usr/bin/secret-tool
 Recommends:     libei%{?_isa}
+# Only `voisu file` runs ffmpeg.
+Suggests:       /usr/bin/ffmpeg
 %{?systemd_requires}
 
 %description
