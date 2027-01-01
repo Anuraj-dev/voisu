@@ -4,8 +4,8 @@
 #   tools/dev check          the CI gates that catch most mistakes, locally:
 #                            fmt, clippy (default + overlay), rustdoc, lib tests
 #   tools/dev check --full   the above plus the whole test suite (slow; CI runs it anyway)
-#   tools/dev setup          install the git hooks: link private agent files into
-#                            every new worktree, and run `check` before a push
+#   tools/dev setup          install the git hook that links private agent files
+#                            into every new worktree
 #   tools/dev link           link them into the current worktree now
 #   tools/dev use dev [--overlay]
 #                            build this worktree and run it as your real Voisu
@@ -299,10 +299,8 @@ case "${1:-}" in
 check) check "${2:-}" ;;
 setup)
 	hooks=$(git rev-parse --path-format=absolute --git-common-dir)/hooks
-	for hook in post-checkout pre-push; do
-		install -m 755 "tools/git-hooks/$hook" "$hooks/$hook"
-		echo "installed $hooks/$hook"
-	done
+	install -m 755 tools/git-hooks/post-checkout "$hooks/post-checkout"
+	echo "installed $hooks/post-checkout"
 	;;
 link) bash tools/git-hooks/post-checkout 0000000000000000000000000000000000000000 ;;
 use)
